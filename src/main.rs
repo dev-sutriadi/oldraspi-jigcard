@@ -1,9 +1,11 @@
 //! X11 front end. Event driven: the CPU sleeps while nothing happens.
 
 mod art;
+mod font;
 mod game;
 
-use art::Painter;
+use art::{Painter, Sprite};
+use font::Font;
 use game::{is_hard, Game, Save};
 use std::{
     collections::HashMap,
@@ -14,10 +16,15 @@ use std::{
 };
 use x11::xlib::*;
 
-const HEADER: i32 = 72;
-const FOOTER: i32 = 44;
+/// Space above the reserves.
+const TOP: i32 = 12;
+/// Height of the status bar at the bottom, and of everything below the board.
+const BAR: i32 = 28;
+const FOOTER: i32 = BAR + 10;
+/// Width of the HELP button's touch area at the left of the bar.
+const HELP_W: i32 = 92;
 const MARGIN: i32 = 10;
-const MIN_WIDTH: i32 = 420;
+const MIN_WIDTH: i32 = 520;
 /// Largest card: the pictures are 144 wide for two cards, so this is already a 2x enlargement.
 const MAX_CARD: i32 = 144;
 /// A drag is redrawn at most this often. A pen tablet reports far more often than a mouse, and
@@ -32,6 +39,7 @@ struct Drag {
 
 struct View {
     p: Painter,
+    font: Font,
     win: Window,
     back: Pixmap,
     /// The scene without the cards being dragged, kept for the length of a drag.
@@ -58,7 +66,7 @@ impl View {
     /// Largest card that fits `w` x `h`, with one extra row of height for the reserves.
     fn fit(g: &Game, w: i32, h: i32, max: i32) -> (i32, i32) {
         let fit_w = (w - 2 * MARGIN) / g.cols as i32;
-        let fit_h = (h - HEADER - FOOTER) / (g.rows as i32 + 1);
+        let fit_h = (h - TOP - FOOTER) / (g.rows as i32 + 1);
         let tw = fit_w.min(fit_h * 5 / 7).min(max).max(32) & !1;
         (tw, (tw * 7 / 5) & !1)
     }
@@ -75,7 +83,7 @@ impl View {
         );
         (
             (g.cols as i32 * tw + 2 * MARGIN).max(MIN_WIDTH),
-            (g.rows as i32 + 1) * th + HEADER + FOOTER,
+            (g.rows as i32 + 1) * th + TOP + FOOTER,
         )
     }
 
@@ -100,7 +108,7 @@ impl View {
         let depth = XDefaultDepth(d, XDefaultScreen(d)) as u32;
         (self.tw, self.th) = Self::fit(g, self.width, self.height, MAX_CARD);
         self.left = (self.width - g.cols as i32 * self.tw) / 2;
-        self.top = HEADER + self.th;
+        self.top = TOP + self.th;
 
         self.free();
         let (w, h) = (self.width as u32, self.height as u32);
@@ -137,20 +145,33 @@ impl View {
         (col < g.cols && row < g.rows).then(|| row * g.cols + col)
     }
 
-    fn text(&mut self, x: i32, y: i32, rgb: u32, s: &str) {
-        self.p.color(rgb);
-        if let Ok(c) = CString::new(s) {
-            unsafe {
-                XDrawString(
-                    self.p.d,
-                    self.back,
-                    self.p.gc,
-                    x,
-                    y,
-                    c.as_ptr(),
-                    s.len() as i32,
-                );
-            }
+    /// The status bar, in the style of Ruztpi Solitaire.
+    fn status_bar(&mut self, g: &Game) {
+        let mut bar = Sprite::new(self.width, BAR, 0x0D3C8C);
+        bar.fill(4, 3, HELP_W - 8, BAR - 6, 0x2A66C8);
+        let base = BAR / 2 + 5;
+        let help = format!("HELP ({})", g.help_left);
+        let x = (HELP_W - self.font.width(&help, true)) / 2;
+        self.font.text(&mut bar, x, base, &help, true, 0xFFFFFF);
+
+        let mode = if is_hard(g.round) { "Hard" } else { "Normal" };
+        let info = format!(
+            "Round {} {}   Score {}   Stock {}   {}",
+            g.round,
+            mode,
+            g.score,
+            g.stock_len(),
+            g.message
+        );
+        self.font
+            .text(&mut bar, HELP_W + 6, base, &info, false, 0xF4F4E6);
+        let hint = "Q: quit";
+        let hx = self.width - 8 - self.font.width(hint, false);
+        if hx > HELP_W + 6 + self.font.width(info.trim_end(), false) + 12 {
+            self.font.text(&mut bar, hx, base, hint, false, 0xC0D4F4);
+        }
+        unsafe {
+            art::upload(&self.p, self.back, &bar, 0, self.height - BAR);
         }
     }
 
@@ -202,7 +223,8 @@ impl View {
     /// Reserves as a cascade of card backs above each column, the next card to fall in front.
     fn reserves(&mut self, g: &Game) {
         let (tw, th) = (self.tw, self.th);
-        let step = (th / 10).max(4);
+        let deepest = g.stocks.iter().map(Vec::len).max().unwrap_or(0).max(2) as i32;
+        let step = ((th / 2 - 6) / (deepest - 1)).clamp(2, (th / 10).max(4));
         for (c, stock) in g.stocks.iter().enumerate() {
             let n = stock.len() as i32;
             for k in 0..n {
@@ -235,15 +257,6 @@ impl View {
         let (tw, th) = (self.tw, self.th);
         let (w, h, left, top) = (self.width, self.height, self.left, self.top);
         self.p.fill(back, 0, 0, w, h, 0x1769E0);
-        self.p.fill(back, 0, 0, w, HEADER - 6, 0x6FE6FA);
-        let mode = if is_hard(g.round) { "HARD" } else { "NORMAL" };
-        self.text(
-            MARGIN,
-            16,
-            0x10204A,
-            &format!("ROUND {}  {}   SCORE {}", g.round, mode, g.score),
-        );
-        self.text(MARGIN, 32, 0x10204A, &format!("STOCK {}", g.stock_len()));
         self.reserves(g);
 
         let cols = g.cols;
@@ -266,17 +279,7 @@ impl View {
             }
         }
 
-        let fy = h - FOOTER + 8;
-        self.p.fill(back, MARGIN, fy, 100, 28, 0x0D3C8C);
-        self.text(
-            MARGIN + 18,
-            fy + 19,
-            0xFFFFFF,
-            &format!("HELP ({})", g.help_left),
-        );
-        let message = g.message.clone();
-        self.text(MARGIN + 112, fy + 19, 0xFFFFFF, &message);
-        self.text(w - 56, fy + 19, 0xFFFFFF, "Q=quit");
+        self.status_bar(g);
     }
 
     fn draw(&mut self, g: &Game, selected: Option<usize>) {
@@ -345,6 +348,49 @@ fn save_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rjigcard"))
 }
 
+/// Predefined atom of `WM_CLASS` (Xatom.h).
+const XA_WM_CLASS: Atom = 67;
+
+/// The window class and the 16x16 and 32x32 icons for `_NET_WM_ICON`.
+unsafe fn set_identity(d: *mut Display, win: Window) {
+    let class = b"rjigcard\0Rjigcard\0";
+    XChangeProperty(
+        d,
+        win,
+        XA_WM_CLASS,
+        XA_STRING,
+        8,
+        PropModeReplace,
+        class.as_ptr(),
+        class.len() as i32,
+    );
+    let images: [(u64, &[u8]); 2] = [
+        (16, include_bytes!("../assets/icon-16.argb")),
+        (32, include_bytes!("../assets/icon-32.argb")),
+    ];
+    // Xlib takes 32-bit properties as an array of C longs.
+    let mut data: Vec<std::os::raw::c_ulong> = Vec::new();
+    for (size, bytes) in images {
+        data.extend([size as std::os::raw::c_ulong; 2]);
+        data.extend(
+            bytes
+                .chunks_exact(4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as std::os::raw::c_ulong),
+        );
+    }
+    let name = CString::new("_NET_WM_ICON").unwrap();
+    XChangeProperty(
+        d,
+        win,
+        XInternAtom(d, name.as_ptr(), 0),
+        XA_CARDINAL,
+        32,
+        PropModeReplace,
+        data.as_ptr().cast(),
+        data.len() as i32,
+    );
+}
+
 // Xlib event constants are CamelCase and are matched as patterns below.
 #[allow(non_upper_case_globals)]
 fn main() {
@@ -375,8 +421,9 @@ fn main() {
         }
         let screen = XDefaultScreen(d);
         let win = XCreateSimpleWindow(d, XRootWindow(d, screen), 0, 0, 420, 440, 0, 0, 0);
-        let title = CString::new("JigCard").unwrap();
+        let title = CString::new("Ruztpi JigCard").unwrap();
         XStoreName(d, win, title.as_ptr());
+        set_identity(d, win);
         XSelectInput(
             d,
             win,
@@ -395,6 +442,7 @@ fn main() {
 
         let mut view = View {
             p: Painter::new(d, gc),
+            font: Font::new(),
             win,
             back: 0,
             still: 0,
@@ -407,7 +455,7 @@ fn main() {
             width: 420,
             height: 440,
             left: MARGIN,
-            top: HEADER + 70,
+            top: TOP + 70,
             asked: (420, 440),
         };
         view.prepare(&game);
@@ -432,7 +480,7 @@ fn main() {
                 Expose => dirty = true,
                 ButtonPress if ev.button.button == 1 => {
                     let (x, y) = (ev.button.x, ev.button.y);
-                    if y >= view.height - FOOTER && x < MARGIN + 100 {
+                    if y >= view.height - BAR && x < HELP_W {
                         selected = None;
                         game.help();
                         dirty = true;

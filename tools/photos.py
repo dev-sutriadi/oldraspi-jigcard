@@ -2,8 +2,8 @@
 """Cut a contact sheet (pictures separated by dark lines) into the 144x200 (5:7)
 256-colour card pictures embedded in the game.
 
-usage: photos.py SHEET OUTDIR
-Writes NN.bin (768 bytes of RGB palette + 144*200 indices), left to right, top to
+usage: photos.py SHEET OUTDIR [FIRST]
+Writes NN.bin, numbered from FIRST (default 0), (768 bytes of RGB palette + 144*200 indices), left to right, top to
 bottom. Needs Pillow and numpy. No metadata is kept.
 """
 import sys
@@ -36,12 +36,12 @@ def card(sheet, x0, x1, y0, y1):
     return sheet.resize((W, H), Image.LANCZOS, box=(x, y, x + cw, y + ch))
 
 
-def main(path, out):
+def main(path, out, first="0"):
     sheet = Image.open(path).convert("RGB")
     dark = np.asarray(sheet.convert("L")) < 70
     cols, rows = spans(dark.mean(axis=0)), spans(dark.mean(axis=1))
     cards = [card(sheet, *c, *r) for r in rows for c in cols]
-    for n, im in enumerate(cards):
+    for n, im in enumerate(cards, int(first)):
         q = im.quantize(192, method=Image.MEDIANCUT, dither=Image.FLOYDSTEINBERG)
         pal = bytes(q.getpalette()[:768])
         with open(f"{out}/{n:02}.bin", "wb") as f:

@@ -3,4 +3,5 @@ Type=Application
 Name=Ruztpi JigCard
 Comment=Susun kartu bergambar
 Exec=rjigcard
+Icon=ruztpi-jigcard
 Categories=Game;

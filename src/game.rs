@@ -3,12 +3,11 @@
 
 use std::collections::VecDeque;
 
-pub const TOTAL_SETS: usize = 70;
+pub const TOTAL_SETS: usize = 90;
 /// A set used in one round is excluded from the next `COOLDOWN` rounds.
 pub const COOLDOWN: usize = 3;
-/// The biggest deal (hard, 6x7 board). Only one round in five is hard, so four rounds in a row
-/// use at most 21 + 3 x 12 sets and the cooldown can always be honoured.
-pub const MAX_PER_ROUND: usize = 21;
+/// The biggest deal (hard, 6 columns x 7 rows). The cooldown can always be honoured.
+pub const MAX_PER_ROUND: usize = 20;
 
 pub struct Game {
     pub round: u32,
@@ -38,6 +37,7 @@ pub fn reserve(round: u32) -> usize {
     }
 }
 
+/// Board size as (columns, rows).
 fn layout(round: u32) -> (usize, usize) {
     let hard = is_hard(round);
     if round > 100 {
@@ -57,6 +57,18 @@ fn layout(round: u32) -> (usize, usize) {
     } else {
         (4, 4)
     }
+}
+
+/// Reserve cards of each column. A picture has four cards, so where the board and the reserves
+/// do not add up to a multiple of four, the two outer columns take one card more.
+fn reserves(round: u32) -> Vec<usize> {
+    let (cols, rows) = layout(round);
+    let mut out = vec![reserve(round); cols];
+    let extra = (4 - (cols * (rows + reserve(round))) % 4) % 4;
+    for c in [0, cols - 1].into_iter().take(extra) {
+        out[c] += 1;
+    }
+    out
 }
 
 /// Parsed save file: round, score, previous rounds' sets, current round's sets.
@@ -158,13 +170,13 @@ impl Game {
     }
 
     fn start_round(&mut self, resume: Option<Vec<u8>>) {
-        let (rows, cols) = layout(self.round);
+        let (cols, rows) = layout(self.round);
         self.rows = rows;
         self.cols = cols;
         self.help_left = if is_hard(self.round) { 1 } else { 3 };
         let cells = rows * cols;
-        // Always a multiple of four cards for every layout.
-        let count = (cells + cols * reserve(self.round)) / 4;
+        let sizes = reserves(self.round);
+        let count = (cells + sizes.iter().sum::<usize>()) / 4;
         // A save from an older version may hold a different number of sets.
         self.sets = match resume {
             Some(s) if s.len() == count => s,
@@ -178,19 +190,8 @@ impl Game {
         self.shuffle(&mut pool);
         // The board takes its cards first; the rest are the reserves.
         self.board = pool.drain(..cells).map(Some).collect();
-        self.stocks = pool
-            .chunks(reserve(self.round))
-            .map(<[u16]>::to_vec)
-            .collect();
-        self.message = format!(
-            "Round {} - {}",
-            self.round,
-            if is_hard(self.round) {
-                "HARD"
-            } else {
-                "NORMAL"
-            }
-        );
+        self.stocks = sizes.iter().map(|&n| pool.drain(..n).collect()).collect();
+        self.message = String::new();
         self.settle();
     }
 
@@ -474,21 +475,26 @@ mod tests {
         cards.sort_unstable();
         cards.dedup();
         assert_eq!(cards.len(), g.sets.len() * 4);
-        assert_eq!((TOTAL_SETS as u16 - 1) * 4 + 3, 279);
+        assert_eq!((TOTAL_SETS as u16 - 1) * 4 + 3, 359);
     }
 
     #[test]
     fn reserves_are_four_per_column_and_six_when_hard() {
+        assert_eq!(layout(51), (4, 5)); // 4 columns, 5 rows
         for round in [1, 5, 51, 55, 101, 105] {
             let mut g = Game::new(11, None);
             g.round = round;
+            g.score = 0;
             g.start_round(None);
             // A picture finished by the deal itself drops reserves at once.
             if g.score == 0 {
                 assert_eq!(g.stocks.len(), g.cols);
-                assert!(g.stocks.iter().all(|s| s.len() == reserve(round)));
+                let sizes: Vec<usize> = g.stocks.iter().map(Vec::len).collect();
+                assert_eq!(sizes, reserves(round));
             }
-            assert_eq!(g.sets.len() * 4, g.rows * g.cols + g.cols * reserve(round));
+            let held: usize = reserves(round).iter().sum();
+            assert_eq!(g.sets.len() * 4, g.rows * g.cols + held);
+            assert!(reserves(round).iter().all(|&n| n >= reserve(round)));
         }
     }
 

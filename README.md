@@ -13,7 +13,7 @@ sudo apk add rjigcard
 Or unpack the archive from [Releases](https://github.com/dev-sutriadi/oldraspi-jigcard/releases):
 
 ```sh
-sudo tar -C / -xzf rjigcard-v0.4.0-armv6.tar.gz
+sudo tar -C / -xzf rjigcard-v0.5.0-armv6.tar.gz
 ```
 
 ## Build and run
@@ -32,27 +32,30 @@ Runtime requires an X11 server with `DISPLAY` set. Progress is saved in `~/.rjig
 
 Each picture is cut into four cards (2x2). Drag a card, or a group already joined, to another place;
 tap-tap also works. A finished picture is removed, the cards above fall down and the reserve above
-each emptied column drops into it: 4 reserve cards per column in Normal rounds, 6 in Hard rounds.
+each emptied column drops into it: 4 reserve cards per column in Normal rounds, 6 in Hard rounds
+(on the 6x5 and 6x7 boards the two outer columns hold 7, so that every picture has its four cards).
 Clear the board and the reserves to finish the round. The window can be resized or maximized; the
 cards scale with it. Press **Q** to quit.
 
-There are 70 pictures: landscapes, animals, sea life and flowers. A picture used in a round rests for
+There are 90 pictures: landscapes, animals, sea life, flowers, rooms of a house and food. A picture used in a round rests for
 the next 3 rounds. Cards are portrait (5:7).
 
 ## Changing the pictures
 
 The pictures are stored as 144x200, 256-colour data in `assets/photos/` (no metadata).
-`tools/photos.py SHEET assets/photos` (needs Pillow and numpy) cuts them from one sheet in which
-dark lines separate the pictures. If the number of pictures changes, update `TOTAL_SETS` in
+`tools/photos.py SHEET assets/photos [FIRST]` (needs Pillow and numpy) cuts them from a sheet in
+which dark lines separate the pictures, numbering from FIRST. If the number of pictures changes, update `TOTAL_SETS` in
 `src/game.rs` and the list in `src/art.rs`.
 
 The pictures were supplied by the author and are not covered by the MIT license of the code.
 `assets/back.bin` is the card back of Ruztpi Solitaire, in the same format.
+`tools/icon.py` draws the application icon. The text uses DejaVu Sans bitmaps (see
+`src/font/LICENSE-DejaVu.txt`).
 
 ## Rounds and help
 
 - Every fifth round (5, 10, 15, ...) is Hard.
-- Normal / Hard board sizes (rows x columns):
+- Normal / Hard board sizes (columns x rows):
   - Rounds 1-50: 4x4 / 6x5.
   - Rounds 51-100: 4x5 / 6x6.
   - Round 101 onward: 4x6 / 6x7.
