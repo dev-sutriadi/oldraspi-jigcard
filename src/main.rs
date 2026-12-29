@@ -66,7 +66,7 @@ impl Game {
                 .collect();
 
             // Prefer the set with the most visible cards; ties are stable.
-            candidates.sort_by_key(|(value, indices, _)| (*value, indices[0]));
+            candidates.sort_by_key(|(value, indices, _)| (std::cmp::Reverse(indices.len()), indices[0], *value));
             if let Some(candidate) = candidates.into_iter().next() {
                 selected = Some(candidate);
                 break;
