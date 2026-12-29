@@ -25,7 +25,9 @@ struct View {
     back: Pixmap,
     pictures: HashMap<u8, Pixmap>,
     round: u32,
-    tile: i32,
+    /// Size of one card (a quarter of a picture), portrait 5:7.
+    tw: i32,
+    th: i32,
     width: i32,
     height: i32,
     left: i32,
@@ -43,10 +45,11 @@ impl View {
         let (cols, rows) = (g.cols as i32, g.rows as i32);
         let fit_w = (XDisplayWidth(d, screen) - 2 * MARGIN) / cols;
         let fit_h = (XDisplayHeight(d, screen) - HEADER - FOOTER - 60) / rows;
-        self.tile = fit_w.min(fit_h).min(80).max(32) & !1;
-        self.width = (cols * self.tile + 2 * MARGIN).max(420);
-        self.height = rows * self.tile + HEADER + FOOTER;
-        self.left = (self.width - cols * self.tile) / 2;
+        self.tw = fit_w.min(fit_h * 5 / 7).min(72).max(32) & !1;
+        self.th = (self.tw * 7 / 5) & !1;
+        self.width = (cols * self.tw + 2 * MARGIN).max(420);
+        self.height = rows * self.th + HEADER + FOOTER;
+        self.left = (self.width - cols * self.tw) / 2;
 
         for (_, pm) in self.pictures.drain() {
             XFreePixmap(d, pm);
@@ -55,10 +58,10 @@ impl View {
             XFreePixmap(d, self.back);
         }
         self.back = XCreatePixmap(d, self.win, self.width as u32, self.height as u32, depth);
-        let size = self.tile * 2;
+        let (pw, ph) = (self.tw * 2, self.th * 2);
         for &set in &g.sets {
-            let pm = XCreatePixmap(d, self.win, size as u32, size as u32, depth);
-            art::draw(&mut self.p, pm, size, set);
+            let pm = XCreatePixmap(d, self.win, pw as u32, ph as u32, depth);
+            art::draw(&mut self.p, pm, pw, ph, set);
             self.pictures.insert(set, pm);
         }
         XResizeWindow(d, self.win, self.width as u32, self.height as u32);
@@ -69,8 +72,8 @@ impl View {
         if x < self.left || y < HEADER {
             return None;
         }
-        let col = ((x - self.left) / self.tile) as usize;
-        let row = ((y - HEADER) / self.tile) as usize;
+        let col = ((x - self.left) / self.tw) as usize;
+        let row = ((y - HEADER) / self.th) as usize;
         (col < g.cols && row < g.rows).then(|| row * g.cols + col)
     }
 
@@ -96,10 +99,10 @@ impl View {
         let Some(&pm) = self.pictures.get(&(card / 4)) else {
             return;
         };
-        let t = self.tile;
+        let (tw, th) = (self.tw, self.th);
         let (r, c) = ((i / g.cols) as i32, (i % g.cols) as i32);
-        let x = self.left + c * t + dx;
-        let y = HEADER + r * t + dy;
+        let x = self.left + c * tw + dx;
+        let y = HEADER + r * th + dy;
         let q = (card % 4) as i32;
         unsafe {
             XCopyArea(
@@ -107,10 +110,10 @@ impl View {
                 pm,
                 self.back,
                 self.p.gc,
-                (q % 2) * t,
-                (q / 2) * t,
-                t as u32,
-                t as u32,
+                (q % 2) * tw,
+                (q / 2) * th,
+                tw as u32,
+                th as u32,
                 x,
                 y,
             );
@@ -124,10 +127,10 @@ impl View {
             i % w + 1 < w && g.linked(i, i + 1),
         ];
         let edges = [
-            (x, y, t, 2),
-            (x, y + t - 2, t, 2),
-            (x, y, 2, t),
-            (x + t - 2, y, 2, t),
+            (x, y, tw, 2),
+            (x, y + th - 2, tw, 2),
+            (x, y, 2, th),
+            (x + tw - 2, y, 2, th),
         ];
         for (k, &(ex, ey, ew, eh)) in edges.iter().enumerate() {
             if !joined[k] {
@@ -138,7 +141,8 @@ impl View {
 
     fn draw(&mut self, g: &Game, drag: Option<&Drag>, selected: Option<usize>) {
         let back = self.back;
-        let (w, h, t, left) = (self.width, self.height, self.tile, self.left);
+        let (tw, th) = (self.tw, self.th);
+        let (w, h, left) = (self.width, self.height, self.left);
         self.p.fill(back, 0, 0, w, h, 0x1769E0);
         self.p.fill(back, 0, 0, w, HEADER - 6, 0x6FE6FA);
         let mode = if is_hard(g.round) { "HARD" } else { "NORMAL" };
@@ -157,25 +161,31 @@ impl View {
             for k in 0..((n + 1) / 2).min(7) {
                 let y = HEADER - 11 - k as i32 * 4;
                 self.p
-                    .fill(back, left + c as i32 * t + 4, y, t - 8, 3, 0xE23B4E);
+                    .fill(back, left + c as i32 * tw + 4, y, tw - 8, 3, 0xE23B4E);
             }
         }
 
         let moving = drag.map(|d| g.group(d.cell)).unwrap_or_default();
         for i in 0..g.board.len() {
-            let (x, y) = (left + (i % cols) as i32 * t, HEADER + (i / cols) as i32 * t);
-            self.p.fill(back, x + 1, y + 1, t - 2, t - 2, 0x1258C4);
+            let (x, y) = (
+                left + (i % cols) as i32 * tw,
+                HEADER + (i / cols) as i32 * th,
+            );
+            self.p.fill(back, x + 1, y + 1, tw - 2, th - 2, 0x1258C4);
             if !moving.contains(&i) {
                 self.tile_at(g, i, 0, 0);
             }
         }
         if let Some(s) = selected {
-            let (x, y) = (left + (s % cols) as i32 * t, HEADER + (s / cols) as i32 * t);
+            let (x, y) = (
+                left + (s % cols) as i32 * tw,
+                HEADER + (s / cols) as i32 * th,
+            );
             for &(ex, ey, ew, eh) in &[
-                (x, y, t, 4),
-                (x, y + t - 4, t, 4),
-                (x, y, 4, t),
-                (x + t - 4, y, 4, t),
+                (x, y, tw, 4),
+                (x, y + th - 4, tw, 4),
+                (x, y, 4, th),
+                (x + tw - 4, y, 4, th),
             ] {
                 self.p.fill(back, ex, ey, ew, eh, 0xFFE600);
             }
@@ -272,7 +282,8 @@ fn main() {
             back: 0,
             pictures: HashMap::new(),
             round: 0,
-            tile: 64,
+            tw: 50,
+            th: 70,
             width: 420,
             height: 440,
             left: MARGIN,
@@ -324,7 +335,7 @@ fn main() {
                 ButtonRelease if ev.button.button == 1 => {
                     if let Some(dr) = drag.take() {
                         let (dx, dy) = (ev.button.x - dr.start.0, ev.button.y - dr.start.1);
-                        if dx.abs() < view.tile / 3 && dy.abs() < view.tile / 3 {
+                        if dx.abs() < view.tw / 3 && dy.abs() < view.th / 3 {
                             // Tap-tap: select, then choose a destination.
                             match selected.take() {
                                 Some(from) if from != dr.cell => {
@@ -335,9 +346,9 @@ fn main() {
                             }
                         } else {
                             selected = None;
-                            let t = view.tile;
-                            let col = (dr.cell % game.cols) as i32 + (dx + t / 2).div_euclid(t);
-                            let row = (dr.cell / game.cols) as i32 + (dy + t / 2).div_euclid(t);
+                            let (tw, th) = (view.tw, view.th);
+                            let col = (dr.cell % game.cols) as i32 + (dx + tw / 2).div_euclid(tw);
+                            let row = (dr.cell / game.cols) as i32 + (dy + th / 2).div_euclid(th);
                             if col >= 0
                                 && col < game.cols as i32
                                 && row >= 0

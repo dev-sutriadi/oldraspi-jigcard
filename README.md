@@ -35,7 +35,7 @@ tap-tap also works. A finished picture is removed, the cards above fall down and
 the board. Clear the board and the stock to finish the round. Press **Q** to quit.
 
 There are 60 pictures (12 scenes in 5 palettes). A picture used in a round rests for the next 3 rounds.
-Cards are drawn in code as anti-aliased vectors, so there are no image files.
+Cards are drawn in code as anti-aliased vectors (portrait 5:7, like playing cards), so there are no image files.
 
 ## Rounds and help
 

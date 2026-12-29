@@ -130,15 +130,18 @@ impl Painter {
     }
 }
 
-/// Drawing surface using a 0..100 coordinate system.
+/// Drawing surface using a 100 x 140 (portrait 5:7) coordinate system.
 struct Pen {
     s: Sprite,
     k: f32,
+    /// Vertical offset that centres the scene in the tall picture.
+    oy: i32,
 }
 
 impl Pen {
     fn path(&self, p: Path) -> Path {
-        p.map(|x, y| (x * self.k, y * self.k))
+        let oy = self.oy as f32;
+        p.map(|x, y| (x * self.k, (y + oy) * self.k))
     }
     /// Fill a shape; larger shapes also get a thin outline, like a printed card.
     fn shape(&mut self, p: Path, c: u32, outline: bool) {
@@ -150,7 +153,12 @@ impl Pen {
         }
     }
     fn r(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        let (a, b, c2, d) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+        let bottom = if self.oy > 0 && y + h >= 100 {
+            140 - self.oy
+        } else {
+            y + h
+        };
+        let (a, b, c2, d) = (x as f32, y as f32, (x + w) as f32, bottom as f32);
         let p = Path::poly(&[(a, b), (c2, b), (c2, d), (a, d)]);
         // Full-width bands (sky, ground) and slivers stay unoutlined.
         self.shape(p, c, w >= 8 && h >= 8 && w < 90);
@@ -160,7 +168,11 @@ impl Pen {
         self.shape(p, c, rx >= 8 && ry >= 8);
     }
     fn poly(&mut self, pts: &[(i32, i32)], c: u32) {
-        let v: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+        let low = 140 - self.oy;
+        let v: Vec<(f32, f32)> = pts
+            .iter()
+            .map(|&(x, y)| (x as f32, if y >= 100 { low } else { y } as f32))
+            .collect();
         self.shape(Path::poly(&v), c, true);
     }
 }
@@ -181,27 +193,29 @@ const MATS: [u32; 12] = [
     0x8D5524, 0x101010, 0xBDBDBD,
 ];
 
-/// Render picture `set` (0..60) into the `size` x `size` drawable `t`.
-pub fn draw(p: &mut Painter, t: Drawable, size: i32, set: u8) {
+/// Render picture `set` (0..60) into the `w` x `h` drawable `t` (5:7).
+pub fn draw(p: &mut Painter, t: Drawable, w: i32, h: i32, set: u8) {
     let scene = set % 12;
     let [sky, haze, ground, main, accent, light] = PALETTES[(set / 12) as usize % 5];
     let dark = 0x33261F;
     let mut g = Pen {
         s: Sprite {
-            w: size,
-            h: size,
-            px: vec![sky; (size * size) as usize],
+            w,
+            h,
+            px: vec![sky; (w * h) as usize],
         },
-        k: size as f32 / 100.0,
+        k: w as f32 / 100.0,
+        oy: 0,
     };
 
-    g.r(0, 0, 100, 40, sky);
-    g.r(0, 40, 100, 30, haze);
-    g.r(0, 70, 100, 30, ground);
+    g.r(0, 0, 100, 60, sky);
+    g.r(0, 60, 100, 30, haze);
+    g.r(0, 90, 100, 50, ground);
     g.e(80, 18, 9, 9, accent);
     g.e(20, 18, 11, 7, light);
     g.e(29, 21, 10, 7, light);
 
+    g.oy = 20;
     match scene {
         0 => {
             // mountains
@@ -340,9 +354,10 @@ pub fn draw(p: &mut Painter, t: Drawable, size: i32, set: u8) {
 
     // Scene-coloured mat on the outer edge: also shows which corner a tile is.
     let mat = MATS[(scene % 12) as usize];
+    g.oy = 0;
     g.r(0, 0, 100, 5, mat);
-    g.r(0, 95, 100, 5, mat);
-    g.r(0, 0, 5, 100, mat);
-    g.r(95, 0, 5, 100, mat);
+    g.r(0, 135, 100, 5, mat);
+    g.r(0, 0, 5, 140, mat);
+    g.r(95, 0, 5, 140, mat);
     unsafe { upload(p, t, &g.s) };
 }
