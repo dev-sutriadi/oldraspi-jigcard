@@ -48,6 +48,8 @@ jobs:
           arch: none
           distro: none
           base_image: --platform=linux/arm/v6 alpine:3.25
+          install: |
+            :
           run: |
             set -eu
             test "$(uname -m)" = "armv6l"
