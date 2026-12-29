@@ -34,27 +34,35 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          CARGO_VERSION="$(sed -n 's/^version = "\\(.*\\)"/\\1/p' Cargo.toml | head -n 1)"
           VERSION="${INPUT_VERSION:-$CARGO_VERSION}"
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          echo "$VERSION" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
-      # Build inside a real 32-bit ARMv6 Alpine environment. This avoids
-      # mixing a glibc cross-linker with an ARM musl Rust target.
-      - name: Build on ARMv6 Alpine
+      # Use the exact target release series, not run-on-arch's alpine_latest
+      # preset (which currently resolves to Alpine 3.21 for ARMv6).
+      - name: Build in Alpine 3.25 ARMv6 environment
         uses: uraimo/run-on-arch-action@v3
         with:
-          arch: armv6
-          distro: alpine_latest
-          githubToken: ${{ github.token }}
-          install: |
-            apk update
-            apk add --no-cache build-base rust cargo libx11-dev binutils file
+          arch: none
+          distro: none
+          base_image: --platform=linux/arm/v6 alpine:3.25
           run: |
             set -eu
-            VERSION="${{ steps.meta.outputs.version }}"
             test "$(uname -m)" = "armv6l"
+            test "$(apk --print-arch)" = "armhf"
+            case "$(cat /etc/alpine-release)" in
+              3.25*) ;;
+              *) echo "Expected Alpine 3.25, got $(cat /etc/alpine-release)" >&2; exit 1 ;;
+            esac
+
+            apk add --no-cache build-base rust cargo libx11-dev binutils file
+            rustc --version
+            cargo --version
+            apk info -e libx11-dev
+
+            VERSION="${{ steps.meta.outputs.version }}"
             cargo build --release
             file target/release/rjigcard
             install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
@@ -77,8 +85,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f ref="refs/tags/${RELEASE_TAG}" \
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \\
+            -f ref="refs/tags/${RELEASE_TAG}" \\
             -f sha="${GITHUB_SHA}"
 
       - name: Publish GitHub Release
@@ -91,9 +99,9 @@ jobs:
         run: |
           set -eu
           ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
-            --title "rjigcard ${RELEASE_TAG}" \
-            --notes "ARMv6 build for Alpine Linux with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \\
+            --title "rjigcard ${RELEASE_TAG}" \\
+            --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
               gh release edit "${RELEASE_TAG}" --prerelease
