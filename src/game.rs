@@ -30,9 +30,17 @@ pub fn is_hard(round: u32) -> bool {
 fn layout(round: u32) -> (usize, usize) {
     let hard = is_hard(round);
     if round > 100 {
-        if hard { (6, 7) } else { (4, 6) }
+        if hard {
+            (6, 7)
+        } else {
+            (4, 6)
+        }
     } else if round > 50 {
-        if hard { (6, 6) } else { (4, 5) }
+        if hard {
+            (6, 6)
+        } else {
+            (4, 5)
+        }
     } else if hard {
         (6, 5)
     } else {
@@ -63,7 +71,12 @@ impl Save {
         };
         let sets = list(lines.next()?);
         let history = lines.take(COOLDOWN).map(list).collect();
-        Some(Save { round, score, history, sets })
+        Some(Save {
+            round,
+            score,
+            history,
+            sets,
+        })
     }
 }
 
@@ -96,7 +109,12 @@ impl Game {
     }
 
     pub fn serialize(&self) -> String {
-        let join = |v: &[u8]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+        let join = |v: &[u8]| {
+            v.iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         let mut out = format!("{}\n{}\n{}\n", self.round, self.score, join(&self.sets));
         for h in &self.history {
             out.push_str(&join(h));
@@ -139,11 +157,23 @@ impl Game {
             Some(s) => s,
             None => self.pick_sets(count),
         };
-        let mut pool: Vec<u8> = self.sets.iter().flat_map(|s| (0..4).map(move |q| s * 4 + q)).collect();
+        let mut pool: Vec<u8> = self
+            .sets
+            .iter()
+            .flat_map(|s| (0..4).map(move |q| s * 4 + q))
+            .collect();
         self.shuffle(&mut pool);
         self.pool = pool;
         self.board = vec![None; cells];
-        self.message = format!("Round {} - {}", self.round, if is_hard(self.round) { "HARD" } else { "NORMAL" });
+        self.message = format!(
+            "Round {} - {}",
+            self.round,
+            if is_hard(self.round) {
+                "HARD"
+            } else {
+                "NORMAL"
+            }
+        );
         self.settle();
     }
 

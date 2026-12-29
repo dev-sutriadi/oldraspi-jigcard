@@ -2,6 +2,7 @@
 
 mod art;
 mod game;
+mod vector;
 
 use art::Painter;
 use game::{is_hard, Game, Save};
@@ -77,21 +78,42 @@ impl View {
         self.p.color(rgb);
         if let Ok(c) = CString::new(s) {
             unsafe {
-                XDrawString(self.p.d, self.back, self.p.gc, x, y, c.as_ptr(), s.len() as i32);
+                XDrawString(
+                    self.p.d,
+                    self.back,
+                    self.p.gc,
+                    x,
+                    y,
+                    c.as_ptr(),
+                    s.len() as i32,
+                );
             }
         }
     }
 
     fn tile_at(&mut self, g: &Game, i: usize, dx: i32, dy: i32) {
         let Some(card) = g.board[i] else { return };
-        let Some(&pm) = self.pictures.get(&(card / 4)) else { return };
+        let Some(&pm) = self.pictures.get(&(card / 4)) else {
+            return;
+        };
         let t = self.tile;
         let (r, c) = ((i / g.cols) as i32, (i % g.cols) as i32);
         let x = self.left + c * t + dx;
         let y = HEADER + r * t + dy;
         let q = (card % 4) as i32;
         unsafe {
-            XCopyArea(self.p.d, pm, self.back, self.p.gc, (q % 2) * t, (q / 2) * t, t as u32, t as u32, x, y);
+            XCopyArea(
+                self.p.d,
+                pm,
+                self.back,
+                self.p.gc,
+                (q % 2) * t,
+                (q / 2) * t,
+                t as u32,
+                t as u32,
+                x,
+                y,
+            );
         }
         // Borders only on edges that are not joined, so correct pieces merge.
         let w = g.cols;
@@ -101,7 +123,12 @@ impl View {
             i % w > 0 && g.linked(i - 1, i),
             i % w + 1 < w && g.linked(i, i + 1),
         ];
-        let edges = [(x, y, t, 2), (x, y + t - 2, t, 2), (x, y, 2, t), (x + t - 2, y, 2, t)];
+        let edges = [
+            (x, y, t, 2),
+            (x, y + t - 2, t, 2),
+            (x, y, 2, t),
+            (x + t - 2, y, 2, t),
+        ];
         for (k, &(ex, ey, ew, eh)) in edges.iter().enumerate() {
             if !joined[k] {
                 self.p.fill(self.back, ex, ey, ew, eh, 0xFFFFFF);
@@ -115,7 +142,12 @@ impl View {
         self.p.fill(back, 0, 0, w, h, 0x1769E0);
         self.p.fill(back, 0, 0, w, HEADER - 6, 0x6FE6FA);
         let mode = if is_hard(g.round) { "HARD" } else { "NORMAL" };
-        self.text(MARGIN, 16, 0x10204A, &format!("ROUND {}  {}   SCORE {}", g.round, mode, g.score));
+        self.text(
+            MARGIN,
+            16,
+            0x10204A,
+            &format!("ROUND {}  {}   SCORE {}", g.round, mode, g.score),
+        );
         self.text(MARGIN, 32, 0x10204A, &format!("STOCK {}", g.pool.len()));
 
         // Stock stacks above each column (one bar = up to 2 cards).
@@ -124,7 +156,8 @@ impl View {
             let n = (g.pool.len() + cols - 1 - c) / cols;
             for k in 0..((n + 1) / 2).min(7) {
                 let y = HEADER - 11 - k as i32 * 4;
-                self.p.fill(back, left + c as i32 * t + 4, y, t - 8, 3, 0xE23B4E);
+                self.p
+                    .fill(back, left + c as i32 * t + 4, y, t - 8, 3, 0xE23B4E);
             }
         }
 
@@ -138,7 +171,12 @@ impl View {
         }
         if let Some(s) = selected {
             let (x, y) = (left + (s % cols) as i32 * t, HEADER + (s / cols) as i32 * t);
-            for &(ex, ey, ew, eh) in &[(x, y, t, 4), (x, y + t - 4, t, 4), (x, y, 4, t), (x + t - 4, y, 4, t)] {
+            for &(ex, ey, ew, eh) in &[
+                (x, y, t, 4),
+                (x, y + t - 4, t, 4),
+                (x, y, 4, t),
+                (x + t - 4, y, 4, t),
+            ] {
                 self.p.fill(back, ex, ey, ew, eh, 0xFFE600);
             }
         }
@@ -150,7 +188,12 @@ impl View {
 
         let fy = h - FOOTER + 8;
         self.p.fill(back, MARGIN, fy, 100, 28, 0x0D3C8C);
-        self.text(MARGIN + 18, fy + 19, 0xFFFFFF, &format!("HELP ({})", g.help_left));
+        self.text(
+            MARGIN + 18,
+            fy + 19,
+            0xFFFFFF,
+            &format!("HELP ({})", g.help_left),
+        );
         let message = g.message.clone();
         self.text(MARGIN + 112, fy + 19, 0xFFFFFF, &message);
         self.text(w - 56, fy + 19, 0xFFFFFF, "Q=quit");
@@ -159,7 +202,18 @@ impl View {
 
     fn present(&self) {
         unsafe {
-            XCopyArea(self.p.d, self.back, self.win, self.p.gc, 0, 0, self.width as u32, self.height as u32, 0, 0);
+            XCopyArea(
+                self.p.d,
+                self.back,
+                self.win,
+                self.p.gc,
+                0,
+                0,
+                self.width as u32,
+                self.height as u32,
+                0,
+                0,
+            );
             XFlush(self.p.d);
         }
     }
@@ -169,6 +223,8 @@ fn save_path() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rjigcard"))
 }
 
+// Xlib event constants are CamelCase and are matched as patterns below.
+#[allow(non_upper_case_globals)]
 fn main() {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -199,7 +255,11 @@ fn main() {
         let win = XCreateSimpleWindow(d, XRootWindow(d, screen), 0, 0, 420, 440, 0, 0, 0);
         let title = CString::new("JigCard").unwrap();
         XStoreName(d, win, title.as_ptr());
-        XSelectInput(d, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask | KeyPressMask);
+        XSelectInput(
+            d,
+            win,
+            ExposureMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask | KeyPressMask,
+        );
         let delete_name = CString::new("WM_DELETE_WINDOW").unwrap();
         let mut delete = XInternAtom(d, delete_name.as_ptr(), 0);
         XSetWMProtocols(d, win, &mut delete, 1);
@@ -240,7 +300,11 @@ fn main() {
                         dirty = true;
                     } else if let Some(cell) = view.cell_at(&game, x, y) {
                         if game.board[cell].is_some() || selected.is_some() {
-                            drag = game.board[cell].map(|_| Drag { cell, start: (x, y), now: (x, y) });
+                            drag = game.board[cell].map(|_| Drag {
+                                cell,
+                                start: (x, y),
+                                now: (x, y),
+                            });
                             if drag.is_none() {
                                 // Tap on an empty cell moves the selection there.
                                 if let Some(from) = selected.take() {
@@ -274,7 +338,11 @@ fn main() {
                             let t = view.tile;
                             let col = (dr.cell % game.cols) as i32 + (dx + t / 2).div_euclid(t);
                             let row = (dr.cell / game.cols) as i32 + (dy + t / 2).div_euclid(t);
-                            if col >= 0 && col < game.cols as i32 && row >= 0 && row < game.rows as i32 {
+                            if col >= 0
+                                && col < game.cols as i32
+                                && row >= 0
+                                && row < game.rows as i32
+                            {
                                 game.move_group(dr.cell, row as usize * game.cols + col as usize);
                             }
                         }

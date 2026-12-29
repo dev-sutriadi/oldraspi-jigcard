@@ -1,9 +1,87 @@
-//! 60 card pictures (12 scenes x 5 palettes), drawn with X11 primitives.
-//! No image files and no decoder; each picture is rendered once per round.
+//! 60 card pictures (12 scenes x 5 palettes), drawn as anti-aliased vectors into
+//! an off-screen sprite, then uploaded once per round. No image files.
 
+use crate::vector::{fill, Path};
 use std::collections::HashMap;
-use std::os::raw::{c_int, c_uint};
+use std::os::raw::c_uint;
 use x11::xlib::*;
+
+const OUTLINE: u32 = 0x1d1d33;
+
+/// RGB pixel buffer a picture is rasterised into.
+pub struct Sprite {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u32>,
+}
+
+fn mix(s: u32, d: u32, a: u32) -> u32 {
+    let f = |sh: u32| (((s >> sh & 255) * a + (d >> sh & 255) * (255 - a)) / 255) << sh;
+    f(16) | f(8) | f(0)
+}
+
+impl Sprite {
+    /// Blend colour `c` with coverage `cov` (0..1) into a pixel.
+    pub fn put(&mut self, x: i32, y: i32, c: u32, cov: f32) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h || cov <= 0.0 {
+            return;
+        }
+        let p = &mut self.px[(y * self.w + x) as usize];
+        *p = mix(c, *p, (cov.min(1.0) * 255.0) as u32);
+    }
+}
+
+/// Scale an 8-bit channel into the bits selected by a visual's mask.
+fn channel(v: u32, mask: u64) -> u64 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max = mask >> shift;
+    (v as u64 * max / 255) << shift
+}
+
+/// Copy a sprite into a drawable, matching the display's pixel format.
+unsafe fn upload(p: &Painter, t: Drawable, s: &Sprite) {
+    let d = p.d;
+    let screen = XDefaultScreen(d);
+    let visual = XDefaultVisual(d, screen);
+    let depth = XDefaultDepth(d, screen) as c_uint;
+    let (w, h) = (s.w as c_uint, s.h as c_uint);
+    let img = XCreateImage(
+        d,
+        visual,
+        depth,
+        ZPixmap,
+        0,
+        std::ptr::null_mut(),
+        w,
+        h,
+        32,
+        0,
+    );
+    if img.is_null() {
+        return;
+    }
+    let mut data = vec![0u8; (*img).bytes_per_line as usize * h as usize];
+    (*img).data = data.as_mut_ptr().cast();
+    let (r, g, b) = (
+        (*visual).red_mask as u64,
+        (*visual).green_mask as u64,
+        (*visual).blue_mask as u64,
+    );
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let c = s.px[(y * s.w + x) as usize];
+            let pixel = channel(c >> 16 & 255, r) | channel(c >> 8 & 255, g) | channel(c & 255, b);
+            XPutPixel(img, x, y, pixel as _);
+        }
+    }
+    XPutImage(d, t, p.gc, img, 0, 0, 0, 0, w, h);
+    // `data` is owned by Rust, so detach it before Xlib frees the image.
+    (*img).data = std::ptr::null_mut();
+    XDestroyImage(img);
+}
 
 /// Cached colour allocation; works on 16-bit and 24-bit displays.
 pub struct Painter {
@@ -14,7 +92,11 @@ pub struct Painter {
 
 impl Painter {
     pub fn new(d: *mut Display, gc: GC) -> Self {
-        Painter { d, gc, colors: HashMap::new() }
+        Painter {
+            d,
+            gc,
+            colors: HashMap::new(),
+        }
     }
 
     pub fn color(&mut self, rgb: u32) {
@@ -35,47 +117,51 @@ impl Painter {
     pub fn fill(&mut self, t: Drawable, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
         self.color(rgb);
         unsafe {
-            XFillRectangle(self.d, t, self.gc, x, y, w.max(0) as c_uint, h.max(0) as c_uint);
+            XFillRectangle(
+                self.d,
+                t,
+                self.gc,
+                x,
+                y,
+                w.max(0) as c_uint,
+                h.max(0) as c_uint,
+            );
         }
     }
 }
 
 /// Drawing surface using a 0..100 coordinate system.
-struct Pen<'a> {
-    p: &'a mut Painter,
-    t: Drawable,
-    size: i32,
+struct Pen {
+    s: Sprite,
+    k: f32,
 }
 
-impl Pen<'_> {
-    fn at(&self, v: i32) -> i32 {
-        v * self.size / 100
+impl Pen {
+    fn path(&self, p: Path) -> Path {
+        p.map(|x, y| (x * self.k, y * self.k))
+    }
+    /// Fill a shape; larger shapes also get a thin outline, like a printed card.
+    fn shape(&mut self, p: Path, c: u32, outline: bool) {
+        let q = self.path(p);
+        fill(&mut self.s, &q, c);
+        if outline {
+            let w = (self.k * 0.9).max(0.8);
+            fill(&mut self.s, &q.stroke(w, true), OUTLINE);
+        }
     }
     fn r(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
-        let (a, b) = (self.at(x), self.at(y));
-        let (w, h) = (self.at(x + w) - a, self.at(y + h) - b);
-        self.p.fill(self.t, a, b, w, h, c);
+        let (a, b, c2, d) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
+        let p = Path::poly(&[(a, b), (c2, b), (c2, d), (a, d)]);
+        // Full-width bands (sky, ground) and slivers stay unoutlined.
+        self.shape(p, c, w >= 8 && h >= 8 && w < 90);
     }
     fn e(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, c: u32) {
-        self.p.color(c);
-        unsafe {
-            XFillArc(
-                self.p.d, self.t, self.p.gc,
-                self.at(cx - rx), self.at(cy - ry),
-                self.at(2 * rx) as c_uint, self.at(2 * ry) as c_uint,
-                0, 360 * 64,
-            );
-        }
+        let p = Path::ellipse(cx as f32, cy as f32, rx as f32, ry as f32);
+        self.shape(p, c, rx >= 8 && ry >= 8);
     }
     fn poly(&mut self, pts: &[(i32, i32)], c: u32) {
-        let mut v: Vec<XPoint> = pts
-            .iter()
-            .map(|&(x, y)| XPoint { x: self.at(x) as i16, y: self.at(y) as i16 })
-            .collect();
-        self.p.color(c);
-        unsafe {
-            XFillPolygon(self.p.d, self.t, self.p.gc, v.as_mut_ptr(), v.len() as c_int, Complex, CoordModeOrigin);
-        }
+        let v: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+        self.shape(Path::poly(&v), c, true);
     }
 }
 
@@ -91,8 +177,8 @@ const PALETTES: [[u32; 6]; 5] = [
 /// One frame colour per scene. Sky colours tell the palettes apart and the
 /// frame tells the scenes apart, so no two sets share an identical corner tile.
 const MATS: [u32; 12] = [
-    0xFF1744, 0xFF9100, 0xFFEA00, 0x76FF03, 0x00C853, 0x00E5FF,
-    0x2979FF, 0x651FFF, 0xF500AB, 0x8D5524, 0x101010, 0xBDBDBD,
+    0xFF1744, 0xFF9100, 0xFFEA00, 0x76FF03, 0x00C853, 0x00E5FF, 0x2979FF, 0x651FFF, 0xF500AB,
+    0x8D5524, 0x101010, 0xBDBDBD,
 ];
 
 /// Render picture `set` (0..60) into the `size` x `size` drawable `t`.
@@ -100,14 +186,21 @@ pub fn draw(p: &mut Painter, t: Drawable, size: i32, set: u8) {
     let scene = set % 12;
     let [sky, haze, ground, main, accent, light] = PALETTES[(set / 12) as usize % 5];
     let dark = 0x33261F;
-    let mut g = Pen { p, t, size };
+    let mut g = Pen {
+        s: Sprite {
+            w: size,
+            h: size,
+            px: vec![sky; (size * size) as usize],
+        },
+        k: size as f32 / 100.0,
+    };
 
     g.r(0, 0, 100, 40, sky);
     g.r(0, 40, 100, 30, haze);
     g.r(0, 70, 100, 30, ground);
     g.e(80, 18, 9, 9, accent);
-    g.e(20, 18, 11, 6, light);
-    g.e(29, 21, 10, 5, light);
+    g.e(20, 18, 11, 7, light);
+    g.e(29, 21, 10, 7, light);
 
     match scene {
         0 => {
@@ -251,4 +344,5 @@ pub fn draw(p: &mut Painter, t: Drawable, size: i32, set: u8) {
     g.r(0, 95, 100, 5, mat);
     g.r(0, 0, 5, 100, mat);
     g.r(95, 0, 5, 100, mat);
+    unsafe { upload(p, t, &g.s) };
 }

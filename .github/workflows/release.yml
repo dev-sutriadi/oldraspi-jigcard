@@ -1,26 +1,18 @@
-name: Build, tag and release rjigcard
+name: build
 
+# Every push builds for ARMv6. Only main creates the tag and the GitHub Release.
 on:
   push:
-    branches: [main]
-    paths-ignore:
-      - README.md
-      - .gitignore
+    branches: ['**']
+  pull_request:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version without the v prefix (blank uses Cargo.toml)"
-        required: false
-        default: ""
-        type: string
-      prerelease:
-        description: "Mark this release as a prerelease"
-        required: true
-        default: true
-        type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -28,335 +20,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve release version
-        id: meta
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          set -eu
-          CARGO_VERSION="$(awk -F '"' '/^version = "/ { print $2; exit }' Cargo.toml)"
-          VERSION="${INPUT_VERSION:-$CARGO_VERSION}"
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-
-      # Register QEMU binfmt, then run the official Alpine ARMv6 image directly.
-      # This avoids run-on-arch's custom-image bootstrap script assumptions.
       - name: Enable ARM emulation
         uses: docker/setup-qemu-action@v3
         with:
           platforms: arm
 
-      - name: Build in Alpine 3.25 ARMv6 (armhf)
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
+      - name: Test and build in Alpine 3.25 ARMv6 (armhf)
+        run: |
+          docker run --rm --platform linux/arm/v6 -v "$PWD:/work" -w /work alpine:3.25 sh -ec '
+            test "$(apk --print-arch)" = "armhf"
+            apk add --no-cache build-base rust cargo libx11-dev binutils
+            cargo test --locked --release
+            cargo build --locked --release
+            readelf -A target/release/rjigcard | grep "Tag_CPU_arch: v6"
+          '
+
+      - name: Package
         run: |
           set -eu
-          docker run --rm --platform linux/arm/v6 \
-            -e VERSION="$VERSION" \
-            -v "$PWD:/work" -w /work \
-            alpine:3.25 sh -ec '
-              test "$(uname -m)" = "armv6l"
-              test "$(apk --print-arch)" = "armhf"
-              case "$(cat /etc/alpine-release)" in
-                3.25*) ;;
-                *) echo "Expected Alpine 3.25, got $(cat /etc/alpine-release)" >&2; exit 1 ;;
-              esac
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          install -D -m 755 target/release/rjigcard root/usr/bin/rjigcard
+          install -D -m 644 rjigcard.desktop root/usr/share/applications/rjigcard.desktop
+          mkdir dist
+          tar -C root -czf "dist/rjigcard-v${VERSION}-armv6.tar.gz" usr
+          (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
+          echo "TAG=v$VERSION" >> "$GITHUB_ENV"
 
-              apk add --no-cache build-base rust cargo libx11-dev binutils file
-              rustc --version
-              cargo --version
-              apk info -e libx11-dev
-
-              cargo build --release
-              file target/release/rjigcard
-              readelf -h target/release/rjigcard
-              readelf -A target/release/rjigcard
-              install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
-              tar -czf "rjigcard-v${VERSION}-armv6.tar.gz" -C dist .
-              sha256sum "rjigcard-v${VERSION}-armv6.tar.gz" > SHA256SUMS
-            '
-
-      - name: Validate tag availability
+      - name: Create tag and GitHub Release (main only, new version only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -eu
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Tag ${RELEASE_TAG} already exists; refusing to overwrite it." >&2
-            exit 1
-          fi
-
-      - name: Create and push tag after successful build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f ref="refs/tags/${RELEASE_TAG}" \
-            -f sha="${GITHUB_SHA}"
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          DISPATCH_PRERELEASE: ${{ inputs.prerelease }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -eu
-          ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
-            --title "rjigcard ${RELEASE_TAG}" \
-            --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
-              gh release edit "${RELEASE_TAG}" --prerelease
-            fi
-          elif printf '%s' "${RELEASE_VERSION}" | grep -q '-'; then
-            gh release edit "${RELEASE_TAG}" --prerelease
-          fi
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-
-      # Register QEMU binfmt, then run the official Alpine ARMv6 image directly.
-      # This avoids run-on-arch's custom-image bootstrap script assumptions.
-      - name: Enable ARM emulation
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm
-
-      - name: Build in Alpine 3.25 ARMv6 (armhf)
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -eu
-          docker run --rm --platform linux/arm/v6 \
-            -e VERSION="$VERSION" \
-            -v "$PWD:/work" -w /work \
-            alpine:3.25 sh -ec '
-              test "$(uname -m)" = "armv6l"
-              test "$(apk --print-arch)" = "armhf"
-              case "$(cat /etc/alpine-release)" in
-                3.25*) ;;
-                *) echo "Expected Alpine 3.25, got $(cat /etc/alpine-release)" >&2; exit 1 ;;
-              esac
-
-              apk add --no-cache build-base rust cargo libx11-dev binutils file
-              rustc --version
-              cargo --version
-              apk info -e libx11-dev
-
-              cargo build --release
-              file target/release/rjigcard
-              readelf -h target/release/rjigcard
-              readelf -A target/release/rjigcard
-              install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
-              tar -czf "rjigcard-v${VERSION}-armv6.tar.gz" -C dist .
-              sha256sum "rjigcard-v${VERSION}-armv6.tar.gz" > SHA256SUMS
-            '
-
-      - name: Validate tag availability
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          set -eu
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Tag ${RELEASE_TAG} already exists; refusing to overwrite it." >&2
-            exit 1
-          fi
-
-      - name: Create and push tag after successful build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f ref="refs/tags/${RELEASE_TAG}" \
-            -f sha="${GITHUB_SHA}"
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          DISPATCH_PRERELEASE: ${{ inputs.prerelease }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -eu
-          ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
-            --title "rjigcard ${RELEASE_TAG}" \
-            --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
-              gh release edit "${RELEASE_TAG}" --prerelease
-            fi
-          elif printf '%s' "${RELEASE_VERSION}" | grep -q '-'; then
-            gh release edit "${RELEASE_TAG}" --prerelease
-          fi
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-
-      # Register QEMU binfmt, then run the official Alpine ARMv6 image directly.
-      # This avoids run-on-arch's custom-image bootstrap script assumptions.
-      - name: Enable ARM emulation
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm
-
-      - name: Build in Alpine 3.25 ARMv6 (armhf)
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -eu
-          docker run --rm --platform linux/arm/v6 \
-            -e VERSION="$VERSION" \
-            -v "$PWD:/work" -w /work \
-            alpine:3.25 sh -ec '
-              test "$(uname -m)" = "armv6l"
-              test "$(apk --print-arch)" = "armhf"
-              case "$(cat /etc/alpine-release)" in
-                3.25*) ;;
-                *) echo "Expected Alpine 3.25, got $(cat /etc/alpine-release)" >&2; exit 1 ;;
-              esac
-
-              apk add --no-cache build-base rust cargo libx11-dev binutils file
-              rustc --version
-              cargo --version
-              apk info -e libx11-dev
-
-              cargo build --release
-              file target/release/rjigcard
-              readelf -h target/release/rjigcard
-              readelf -A target/release/rjigcard
-              install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
-              tar -czf "rjigcard-v${VERSION}-armv6.tar.gz" -C dist .
-              sha256sum "rjigcard-v${VERSION}-armv6.tar.gz" > SHA256SUMS
-            '
-
-      - name: Validate tag availability
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          set -eu
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Tag ${RELEASE_TAG} already exists; refusing to overwrite it." >&2
-            exit 1
-          fi
-
-      - name: Create and push tag after successful build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f ref="refs/tags/${RELEASE_TAG}" \
-            -f sha="${GITHUB_SHA}"
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          DISPATCH_PRERELEASE: ${{ inputs.prerelease }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -eu
-          ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
-            --title "rjigcard ${RELEASE_TAG}" \
-            --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
-              gh release edit "${RELEASE_TAG}" --prerelease
-            fi
-          elif printf '%s' "${RELEASE_VERSION}" | grep -q '-'; then
-            gh release edit "${RELEASE_TAG}" --prerelease
-          fi
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-
-      # Register QEMU binfmt, then run the official Alpine ARMv6 image directly.
-      # This avoids run-on-arch's custom-image bootstrap script assumptions.
-      - name: Enable ARM emulation
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm
-
-      - name: Build in Alpine 3.25 ARMv6 (armhf)
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -eu
-          docker run --rm --platform linux/arm/v6 \
-            -e VERSION="$VERSION" \
-            -v "$PWD:/work" -w /work \
-            alpine:3.25 sh -ec '
-              test "$(uname -m)" = "armv6l"
-              test "$(apk --print-arch)" = "armhf"
-              case "$(cat /etc/alpine-release)" in
-                3.25*) ;;
-                *) echo "Expected Alpine 3.25, got $(cat /etc/alpine-release)" >&2; exit 1 ;;
-              esac
-
-              apk add --no-cache build-base rust cargo libx11-dev binutils file
-              rustc --version
-              cargo --version
-              apk info -e libx11-dev
-
-              cargo build --release
-              file target/release/rjigcard
-              readelf -h target/release/rjigcard
-              readelf -A target/release/rjigcard
-              install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
-              tar -czf "rjigcard-v${VERSION}-armv6.tar.gz" -C dist .
-              sha256sum "rjigcard-v${VERSION}-armv6.tar.gz" > SHA256SUMS
-            '
-
-      - name: Validate tag availability
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          set -eu
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "Tag ${RELEASE_TAG} already exists; refusing to overwrite it." >&2
-            exit 1
-          fi
-
-      - name: Create and push tag after successful build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f ref="refs/tags/${RELEASE_TAG}" \
-            -f sha="${GITHUB_SHA}"
-
-      - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          DISPATCH_PRERELEASE: ${{ inputs.prerelease }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -eu
-          ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
-            --title "rjigcard ${RELEASE_TAG}" \
-            --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
-              gh release edit "${RELEASE_TAG}" --prerelease
-            fi
-          elif printf '%s' "${RELEASE_VERSION}" | grep -q '-'; then
-            gh release edit "${RELEASE_TAG}" --prerelease
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already released"
+          else
+            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease \
+              --title "rjigcard $TAG" \
+              --notes "Built and tested in Alpine 3.25 ARMv6 under QEMU. Not yet tested on a physical Raspberry Pi 1. Needs an X11 server."
           fi
