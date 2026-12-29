@@ -52,9 +52,9 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -eu
-          docker run --rm --platform linux/arm/v6 \\
-            -e VERSION="$VERSION" \\
-            -v "$PWD:/work" -w /work \\
+          docker run --rm --platform linux/arm/v6 \
+            -e VERSION="$VERSION" \
+            -v "$PWD:/work" -w /work \
             alpine:3.25 sh -ec '
               test "$(uname -m)" = "armv6l"
               test "$(apk --print-arch)" = "armhf"
@@ -93,8 +93,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \\
-            -f ref="refs/tags/${RELEASE_TAG}" \\
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
             -f sha="${GITHUB_SHA}"
 
       - name: Publish GitHub Release
@@ -107,8 +107,8 @@ jobs:
         run: |
           set -eu
           ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \\
-            --title "rjigcard ${RELEASE_TAG}" \\
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
+            --title "rjigcard ${RELEASE_TAG}" \
             --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
@@ -133,9 +133,9 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -eu
-          docker run --rm --platform linux/arm/v6 \\
-            -e VERSION="$VERSION" \\
-            -v "$PWD:/work" -w /work \\
+          docker run --rm --platform linux/arm/v6 \
+            -e VERSION="$VERSION" \
+            -v "$PWD:/work" -w /work \
             alpine:3.25 sh -ec '
               test "$(uname -m)" = "armv6l"
               test "$(apk --print-arch)" = "armhf"
@@ -174,8 +174,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \\
-            -f ref="refs/tags/${RELEASE_TAG}" \\
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
             -f sha="${GITHUB_SHA}"
 
       - name: Publish GitHub Release
@@ -188,8 +188,8 @@ jobs:
         run: |
           set -eu
           ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \\
-            --title "rjigcard ${RELEASE_TAG}" \\
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
+            --title "rjigcard ${RELEASE_TAG}" \
             --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
@@ -214,9 +214,9 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -eu
-          docker run --rm --platform linux/arm/v6 \\
-            -e VERSION="$VERSION" \\
-            -v "$PWD:/work" -w /work \\
+          docker run --rm --platform linux/arm/v6 \
+            -e VERSION="$VERSION" \
+            -v "$PWD:/work" -w /work \
             alpine:3.25 sh -ec '
               test "$(uname -m)" = "armv6l"
               test "$(apk --print-arch)" = "armhf"
@@ -255,8 +255,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \\
-            -f ref="refs/tags/${RELEASE_TAG}" \\
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
             -f sha="${GITHUB_SHA}"
 
       - name: Publish GitHub Release
@@ -269,8 +269,8 @@ jobs:
         run: |
           set -eu
           ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \\
-            --title "rjigcard ${RELEASE_TAG}" \\
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
+            --title "rjigcard ${RELEASE_TAG}" \
             --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
@@ -295,9 +295,9 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -eu
-          docker run --rm --platform linux/arm/v6 \\
-            -e VERSION="$VERSION" \\
-            -v "$PWD:/work" -w /work \\
+          docker run --rm --platform linux/arm/v6 \
+            -e VERSION="$VERSION" \
+            -v "$PWD:/work" -w /work \
             alpine:3.25 sh -ec '
               test "$(uname -m)" = "armv6l"
               test "$(apk --print-arch)" = "armhf"
@@ -336,8 +336,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \\
-            -f ref="refs/tags/${RELEASE_TAG}" \\
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
             -f sha="${GITHUB_SHA}"
 
       - name: Publish GitHub Release
@@ -350,8 +350,8 @@ jobs:
         run: |
           set -eu
           ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \\
-            --title "rjigcard ${RELEASE_TAG}" \\
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
+            --title "rjigcard ${RELEASE_TAG}" \
             --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
