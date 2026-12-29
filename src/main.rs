@@ -34,19 +34,65 @@ impl Game {
         self.message=format!("Round {} — {}",self.round,if self.mode==Mode::Hard {"HARD"} else {"NORMAL"});
     }
     fn help(&mut self) {
-        if self.help_left==0 { self.message="No help remaining this round.".into(); return; }
-        let mut groups=std::collections::BTreeMap::<u8,Vec<usize>>::new();
-        for (i,c) in self.board.iter().enumerate(){ if let Some(v)=c {groups.entry(*v).or_default().push(i);} }
-        let mut chosen:Vec<usize>=Vec::new(); let mut value=None;
-        // Priority: four visible, then three visible + one stock, then two + two.
-        for need in (2..=4).rev() { if let Some((v,idx))=groups.iter().find(|(_,x)|x.len()>=need && self.stock.iter().filter(|s|Some(**s)==Some(**s)).count()>=4-need) { chosen=idx.iter().take(need).copied().collect(); value=Some(*v); break; } }
-        if let Some(v)=value {
-            let need=4-chosen.len();
-            for _ in 0..need { if let Some(pos)=self.stock.iter().position(|x|*x==v) { self.stock.remove(pos); } }
-            for i in chosen { self.board[i]=None; }
-            self.help_left-=1; self.score+=40; self.message="Help: one complete set removed.".into();
+        if self.help_left == 0 {
+            self.message = "No help remaining this round.".into();
+            return;
+        }
+
+        let mut groups = std::collections::BTreeMap::<u8, Vec<usize>>::new();
+        for (index, card) in self.board.iter().enumerate() {
+            if let Some(value) = card {
+                groups.entry(*value).or_default().push(index);
+            }
+        }
+
+        // Try the requested priority in order. Stock cards must match the
+        // visible group; unrelated stock cards can never complete a set.
+        let mut selected: Option<(u8, Vec<usize>, usize)> = None;
+        for visible_needed in (2..=4).rev() {
+            let mut candidates: Vec<(u8, Vec<usize>, usize)> = groups
+                .iter()
+                .filter_map(|(value, indices)| {
+                    if indices.len() < visible_needed {
+                        return None;
+                    }
+                    let stock_needed = 4 - visible_needed;
+                    let stock_available = self.stock.iter().filter(|card| **card == *value).count();
+                    if stock_available < stock_needed {
+                        return None;
+                    }
+                    Some((*value, indices.iter().take(visible_needed).copied().collect(), stock_needed))
+                })
+                .collect();
+
+            // Prefer the set with the most visible cards; ties are stable.
+            candidates.sort_by_key(|(value, indices, _)| (*value, indices[0]));
+            if let Some(candidate) = candidates.into_iter().next() {
+                selected = Some(candidate);
+                break;
+            }
+        }
+
+        if let Some((value, visible_indices, stock_needed)) = selected {
+            for _ in 0..stock_needed {
+                if let Some(position) = self.stock.iter().position(|card| *card == value) {
+                    self.stock.remove(position);
+                }
+            }
+            for index in visible_indices {
+                self.board[index] = None;
+            }
+            self.help_left -= 1;
+            self.score += 40;
+            self.message = "Help: one complete four-card set removed.".into();
             self.refill();
-        } else { self.message="No complete set can be cleared.".into(); }
+            if self.board.iter().all(Option::is_none) {
+                self.round += 1;
+                self.start_round();
+            }
+        } else {
+            self.message = "No complete four-card set is available.".into();
+        }
     }
     fn refill(&mut self) { for c in self.board.iter_mut(){ if c.is_none() { if let Some(v)=self.stock.pop(){*c=Some(v);} } } }
     fn click(&mut self, idx:usize) {
