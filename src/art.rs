@@ -1,4 +1,4 @@
-//! 70 card pictures (cut from one sheet by `tools/photos.py`), scaled into
+//! 90 card pictures (cut from sheets by `tools/photos.py`), scaled into
 //! an off-screen sprite and uploaded once per round.
 
 use std::collections::HashMap;
@@ -12,6 +12,35 @@ pub struct Sprite {
     pub px: Vec<u32>,
 }
 
+impl Sprite {
+    pub fn new(w: i32, h: i32, rgb: u32) -> Sprite {
+        Sprite {
+            w,
+            h,
+            px: vec![rgb; (w * h) as usize],
+        }
+    }
+
+    pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
+        for yy in y.max(0)..(y + h).min(self.h) {
+            for xx in x.max(0)..(x + w).min(self.w) {
+                self.px[(yy * self.w + xx) as usize] = rgb;
+            }
+        }
+    }
+
+    /// Mix `rgb` over one pixel with coverage `a` (0..=255).
+    pub fn blend(&mut self, x: i32, y: i32, rgb: u32, a: u32) {
+        if a == 0 || x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return;
+        }
+        let p = &mut self.px[(y * self.w + x) as usize];
+        let old = *p;
+        let mix = |sh: u32| (((rgb >> sh & 255) * a + (old >> sh & 255) * (255 - a)) / 255) << sh;
+        *p = mix(16) | mix(8) | mix(0);
+    }
+}
+
 /// Scale an 8-bit channel into the bits selected by a visual's mask.
 fn channel(v: u32, mask: u64) -> u64 {
     if mask == 0 {
@@ -23,7 +52,7 @@ fn channel(v: u32, mask: u64) -> u64 {
 }
 
 /// Copy a sprite into a drawable, matching the display's pixel format.
-unsafe fn upload(p: &Painter, t: Drawable, s: &Sprite) {
+pub unsafe fn upload(p: &Painter, t: Drawable, s: &Sprite, x: i32, y: i32) {
     let d = p.d;
     let screen = XDefaultScreen(d);
     let visual = XDefaultVisual(d, screen);
@@ -58,7 +87,7 @@ unsafe fn upload(p: &Painter, t: Drawable, s: &Sprite) {
             XPutPixel(img, x, y, pixel as _);
         }
     }
-    XPutImage(d, t, p.gc, img, 0, 0, 0, 0, w, h);
+    XPutImage(d, t, p.gc, img, 0, 0, x, y, w, h);
     // `data` is owned by Rust, so detach it before Xlib frees the image.
     (*img).data = std::ptr::null_mut();
     XDestroyImage(img);
@@ -119,12 +148,13 @@ macro_rules! photos {
         [$(include_bytes!(concat!("../assets/photos/", $n, ".bin")) as &[u8]),*]
     };
 }
-const PHOTOS: [&[u8]; 70] = photos![
+const PHOTOS: [&[u8]; 90] = photos![
     "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15",
     "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
     "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47",
     "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63",
-    "64", "65", "66", "67", "68", "69"
+    "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79",
+    "80", "81", "82", "83", "84", "85", "86", "87", "88", "89"
 ];
 
 /// Scale a photo into the sprite, averaging the source pixels under each target pixel.
@@ -167,10 +197,10 @@ pub fn draw_back(p: &mut Painter, t: Drawable, w: i32, h: i32) {
         px: vec![0; (w * h) as usize],
     };
     photo(BACK, &mut s);
-    unsafe { upload(p, t, &s) }
+    unsafe { upload(p, t, &s, 0, 0) }
 }
 
-/// Render picture `set` (0..70) into the `w` x `h` drawable `t` (5:7).
+/// Render picture `set` (0..90) into the `w` x `h` drawable `t` (5:7).
 pub fn draw(p: &mut Painter, t: Drawable, w: i32, h: i32, set: u8) {
     let mut s = Sprite {
         w,
@@ -178,5 +208,5 @@ pub fn draw(p: &mut Painter, t: Drawable, w: i32, h: i32, set: u8) {
         px: vec![0; (w * h) as usize],
     };
     photo(PHOTOS[set as usize % PHOTOS.len()], &mut s);
-    unsafe { upload(p, t, &s) };
+    unsafe { upload(p, t, &s, 0, 0) };
 }
