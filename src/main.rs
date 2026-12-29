@@ -282,6 +282,72 @@ impl View {
         self.status_bar(g);
     }
 
+    /// Show replaced cards arriving face down and then turning over, one step after another.
+    fn animate(&mut self, g: &mut Game) {
+        let steps = std::mem::take(&mut g.steps);
+        if steps.is_empty() {
+            return;
+        }
+        self.shown = None;
+        let board = g.board.clone();
+        let all = (0, 0, self.width, self.height);
+        let (tw, th) = (self.tw, self.th);
+        for step in steps {
+            g.board = step.board;
+            // `still` keeps the faces while the cards are turned in `back`.
+            self.scene(g, &[], None);
+            self.copy(self.back, self.still, all);
+            let cells: Vec<(i32, i32)> = step
+                .fresh
+                .iter()
+                .map(|&i| {
+                    (
+                        self.left + (i % g.cols) as i32 * tw,
+                        self.top + (i / g.cols) as i32 * th,
+                    )
+                })
+                .collect();
+            // Frame 0 is closed; 1-2 narrow the back, 3-5 widen the face.
+            for frame in 0..6 {
+                let (face, width) = if frame < 3 {
+                    (false, tw * (3 - frame) / 3)
+                } else {
+                    (true, tw * (frame - 2) / 3)
+                };
+                let inset = (tw - width) / 2;
+                for &(x, y) in &cells {
+                    self.p.fill(self.back, x, y, tw, th, 0x1258C4);
+                    let (from, sx, sy) = if face {
+                        (self.still, x + inset, y)
+                    } else {
+                        (self.card_back, inset, 0)
+                    };
+                    unsafe {
+                        XCopyArea(
+                            self.p.d,
+                            from,
+                            self.back,
+                            self.p.gc,
+                            sx,
+                            sy,
+                            width as u32,
+                            th as u32,
+                            x + inset,
+                            y,
+                        );
+                    }
+                }
+                self.copy(self.back, self.win, all);
+                unsafe {
+                    XSync(self.p.d, 0);
+                }
+                std::thread::sleep(Duration::from_millis(if frame == 0 { 350 } else { 45 }));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        g.board = board;
+    }
+
     fn draw(&mut self, g: &Game, selected: Option<usize>) {
         self.shown = None;
         self.scene(g, &[], selected);
@@ -556,6 +622,18 @@ fn main() {
                 selected = None;
                 store(&game);
                 view.prepare(&game);
+                dirty = true;
+            }
+            if running && !game.steps.is_empty() {
+                view.animate(&mut game);
+                // Presses made while the cards were turning were aimed at a moving board.
+                while XCheckMaskEvent(
+                    d,
+                    ButtonPressMask | ButtonReleaseMask | Button1MotionMask,
+                    &mut ev,
+                ) != 0
+                {}
+                drag = None;
                 dirty = true;
             }
             if !running || XPending(d) != 0 {
