@@ -36,7 +36,8 @@ jobs:
           set -eu
           CARGO_VERSION="$(awk -F '"' '/^version = "/ { print $2; exit }' Cargo.toml)"
           VERSION="${INPUT_VERSION:-$CARGO_VERSION}"
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
       # Register QEMU binfmt, then run the official Alpine ARMv6 image directly.
