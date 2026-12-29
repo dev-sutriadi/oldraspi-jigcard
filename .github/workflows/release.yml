@@ -50,7 +50,7 @@ jobs:
           githubToken: ${{ github.token }}
           install: |
             apk update
-            apk add --no-cache build-base rust cargo x11-dev binutils file
+            apk add --no-cache build-base rust cargo libx11-dev binutils file
           run: |
             set -eu
             VERSION="${{ steps.meta.outputs.version }}"
