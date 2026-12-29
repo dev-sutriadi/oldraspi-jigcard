@@ -2,7 +2,6 @@
 
 mod art;
 mod game;
-mod vector;
 
 use art::Painter;
 use game::{is_hard, Game, Save};

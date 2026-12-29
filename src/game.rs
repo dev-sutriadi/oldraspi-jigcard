@@ -4,6 +4,8 @@
 use std::collections::VecDeque;
 
 pub const TOTAL_SETS: usize = 60;
+/// Number of source photos; see `tools/photos.py`.
+pub const PHOTOS: usize = 14;
 /// A set used in one round is excluded from the next `COOLDOWN` rounds.
 pub const COOLDOWN: usize = 3;
 /// 4 rounds x 15 sets = 60, so the cooldown can always be honoured.
@@ -142,6 +144,9 @@ impl Game {
             .filter(|s| !self.history.iter().any(|h| h.contains(s)))
             .collect();
         self.shuffle(&mut free);
+        // Sets PHOTOS apart share a photo, so take each photo once before repeating one.
+        let mut seen = [false; PHOTOS];
+        free.sort_by_cached_key(|&s| std::mem::replace(&mut seen[s as usize % PHOTOS], true));
         free.truncate(count);
         free
     }
@@ -432,6 +437,17 @@ mod tests {
             let cards = g.pool.len() + g.board.iter().flatten().count();
             assert_eq!(cards % 4, 0);
             assert!(g.board_counts().iter().any(|&v| v == 4));
+        }
+    }
+
+    #[test]
+    fn a_small_round_never_repeats_a_photo() {
+        for seed in 1..200 {
+            let g = Game::new(seed, None);
+            let mut photos: Vec<usize> = g.sets.iter().map(|&s| s as usize % PHOTOS).collect();
+            photos.sort_unstable();
+            photos.dedup();
+            assert_eq!(photos.len(), g.sets.len());
         }
     }
 
