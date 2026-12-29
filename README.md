@@ -13,7 +13,7 @@ sudo apk add rjigcard
 Or unpack the archive from [Releases](https://github.com/dev-sutriadi/oldraspi-jigcard/releases):
 
 ```sh
-sudo tar -C / -xzf rjigcard-v0.5.0-armv6.tar.gz
+sudo tar -C / -xzf rjigcard-v0.6.0-armv6.tar.gz
 ```
 
 ## Build and run
@@ -34,7 +34,8 @@ Each picture is cut into four cards (2x2). Drag a card, or a group already joine
 tap-tap also works. A finished picture is removed, the cards above fall down and the reserve above
 each emptied column drops into it: 4 reserve cards per column in Normal rounds, 6 in Hard rounds
 (on the 6x5 and 6x7 boards the two outer columns hold 7, so that every picture has its four cards).
-Clear the board and the reserves to finish the round. The window can be resized or maximized; the
+A card that comes from a reserve
+arrives face down and then turns over. Clear the board and the reserves to finish the round. The window can be resized or maximized; the
 cards scale with it. Press **Q** to quit.
 
 There are 90 pictures: landscapes, animals, sea life, flowers, rooms of a house and food. A picture used in a round rests for

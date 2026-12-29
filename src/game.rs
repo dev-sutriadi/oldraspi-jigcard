@@ -9,6 +9,12 @@ pub const COOLDOWN: usize = 3;
 /// The biggest deal (hard, 6 columns x 7 rows). The cooldown can always be honoured.
 pub const MAX_PER_ROUND: usize = 20;
 
+/// Cards that have just replaced others: the board right after they arrived, and where they are.
+pub struct Step {
+    pub board: Vec<Option<u16>>,
+    pub fresh: Vec<usize>,
+}
+
 pub struct Game {
     pub round: u32,
     pub score: u32,
@@ -21,6 +27,8 @@ pub struct Game {
     pub history: VecDeque<Vec<u8>>,
     pub help_left: u8,
     pub message: String,
+    /// Replacements not yet shown, oldest first. The front end takes and animates them.
+    pub steps: Vec<Step>,
     seed: u64,
 }
 
@@ -116,6 +124,7 @@ impl Game {
             history: VecDeque::new(),
             help_left: 3,
             message: String::new(),
+            steps: Vec::new(),
             seed: seed | 1,
         };
         let mut resume = None;
@@ -193,6 +202,8 @@ impl Game {
         self.stocks = sizes.iter().map(|&n| pool.drain(..n).collect()).collect();
         self.message = String::new();
         self.settle();
+        // A new deal is shown as it is.
+        self.steps.clear();
     }
 
     fn gravity(&mut self) {
@@ -207,12 +218,18 @@ impl Game {
         }
     }
 
-    fn refill(&mut self) {
+    /// Fill empty cells from the reserves and return the cells filled.
+    fn refill(&mut self) -> Vec<usize> {
+        let mut filled = Vec::new();
         for i in (0..self.board.len()).rev() {
             if self.board[i].is_none() {
                 self.board[i] = self.stocks[i % self.cols].pop();
+                if self.board[i].is_some() {
+                    filled.push(i);
+                }
             }
         }
+        filled
     }
 
     /// Returns the top-left cell of a finished 2x2 picture.
@@ -244,14 +261,15 @@ impl Game {
     }
 
     /// Anti-deadlock: at least one set must be entirely on the board.
-    fn ensure_playable(&mut self) {
+    fn ensure_playable(&mut self) -> Vec<usize> {
+        let mut swapped = Vec::new();
         let n = self.board_counts();
         if n.iter().any(|&v| v == 4) {
-            return;
+            return swapped;
         }
         let best = (0..TOTAL_SETS).max_by_key(|&s| n[s]).unwrap_or(0);
         if n[best] == 0 {
-            return;
+            return swapped;
         }
         let best = best as u16;
         for c in 0..self.stocks.len() {
@@ -263,24 +281,35 @@ impl Game {
                     .filter(|&i| self.board[i].map_or(false, |card| card / 4 != best))
                     .collect();
                 if others.is_empty() {
-                    return;
+                    return swapped;
                 }
                 let i = others[self.random(others.len())];
                 if let Some(old) = self.board[i] {
                     self.board[i] = Some(self.stocks[c][p]);
                     self.stocks[c][p] = old;
+                    swapped.push(i);
                 }
             }
         }
+        swapped
     }
 
     /// Gravity, refill and cascading clears.
     fn settle(&mut self) {
         loop {
             self.gravity();
-            self.refill();
+            let mut fresh = self.refill();
             if self.find_complete().is_none() {
-                self.ensure_playable();
+                fresh.extend(self.ensure_playable());
+                // A cell may be both refilled and swapped.
+                fresh.sort_unstable();
+                fresh.dedup();
+            }
+            if !fresh.is_empty() {
+                self.steps.push(Step {
+                    board: self.board.clone(),
+                    fresh,
+                });
             }
             match self.find_complete() {
                 Some(i) => {
@@ -511,6 +540,9 @@ mod tests {
         assert!(g.move_group(12, 13));
         let left: Vec<usize> = g.stocks.iter().map(Vec::len).collect();
         assert_eq!(left, [2, 2, 4, 4]);
+        // The emptied cells get reserve cards, which are shown face down first. (A cell swapped
+        // to keep the board playable is shown that way too.)
+        assert!([0, 1, 4, 5].iter().all(|i| g.steps[0].fresh.contains(i)));
     }
 
     #[test]
