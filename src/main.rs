@@ -1,148 +1,318 @@
-use std::{ffi::CString, ptr, time::{Duration, Instant}};
+//! X11 front end. Event driven: the CPU sleeps while nothing happens.
+
+mod art;
+mod game;
+
+use art::Painter;
+use game::{is_hard, Game, Save};
+use std::{collections::HashMap, ffi::CString, path::PathBuf, ptr};
 use x11::xlib::*;
 
-const BG: c_ulong = 0xC0C0C0;
-const WHITE: c_ulong = 0xFFFFFF;
-const BLACK: c_ulong = 0x000000;
-const NAVY: c_ulong = 0x800000;
-const BLUE: c_ulong = 0x000080;
-const CARD_W: i32 = 66;
-const CARD_H: i32 = 76;
-const GAP: i32 = 7;
+const HEADER: i32 = 72;
+const FOOTER: i32 = 44;
+const MARGIN: i32 = 10;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode { Normal, Hard }
-
-struct Game {
-    round: u32, mode: Mode, rows: usize, cols: usize,
-    board: Vec<Option<u8>>, stock: Vec<u8>, selected: Option<usize>,
-    help_left: u8, message: String, score: u32,
+struct Drag {
+    cell: usize,
+    start: (i32, i32),
+    now: (i32, i32),
 }
-impl Game {
-    fn new() -> Self { let mut g=Self { round:1, mode:Mode::Normal, rows:4, cols:4, board:vec![], stock:vec![], selected:None, help_left:3, message:"Select four matching cards.".into(), score:0 }; g.start_round(); g }
-    fn start_round(&mut self) {
-        self.mode=if self.round%5==0 {Mode::Hard} else {Mode::Normal};
-        (self.rows,self.cols)=if self.round>100 {if self.mode==Mode::Hard {(6,7)} else {(4,6)}} else if self.round>50 {if self.mode==Mode::Hard {(6,6)} else {(4,5)}} else if self.mode==Mode::Hard {(6,5)} else {(4,4)};
-        self.help_left=if self.mode==Mode::Hard {1} else {3}; self.selected=None;
-        let count=self.rows*self.cols; let sets=(count+3)/4;
-        self.board.clear(); self.stock.clear();
-        for s in 0..sets { for _ in 0..4 { self.stock.push((s%12) as u8); } }
-        // Deterministic Fisher-Yates; no external RNG dependency.
-        let mut seed=(self.round as u64).wrapping_mul(0x9E3779B97F4A7C15);
-        for i in (1..self.stock.len()).rev() { seed^=seed<<7; seed^=seed>>9; seed^=seed<<8; let j=(seed as usize)%(i+1); self.stock.swap(i,j); }
-        self.board=self.stock.drain(0..count.min(self.stock.len())).map(Some).collect();
-        self.message=format!("Round {} — {}",self.round,if self.mode==Mode::Hard {"HARD"} else {"NORMAL"});
-    }
-    fn help(&mut self) {
-        if self.help_left == 0 {
-            self.message = "No help remaining this round.".into();
+
+struct View {
+    p: Painter,
+    win: Window,
+    back: Pixmap,
+    pictures: HashMap<u8, Pixmap>,
+    round: u32,
+    tile: i32,
+    width: i32,
+    height: i32,
+    left: i32,
+}
+
+impl View {
+    /// Rebuild the cached pictures and back buffer once per round.
+    unsafe fn prepare(&mut self, g: &Game) {
+        if self.round == g.round {
             return;
         }
+        let d = self.p.d;
+        let screen = XDefaultScreen(d);
+        let depth = XDefaultDepth(d, screen) as u32;
+        let (cols, rows) = (g.cols as i32, g.rows as i32);
+        let fit_w = (XDisplayWidth(d, screen) - 2 * MARGIN) / cols;
+        let fit_h = (XDisplayHeight(d, screen) - HEADER - FOOTER - 60) / rows;
+        self.tile = fit_w.min(fit_h).min(80).max(32) & !1;
+        self.width = (cols * self.tile + 2 * MARGIN).max(420);
+        self.height = rows * self.tile + HEADER + FOOTER;
+        self.left = (self.width - cols * self.tile) / 2;
 
-        let mut groups = std::collections::BTreeMap::<u8, Vec<usize>>::new();
-        for (index, card) in self.board.iter().enumerate() {
-            if let Some(value) = card {
-                groups.entry(*value).or_default().push(index);
-            }
+        for (_, pm) in self.pictures.drain() {
+            XFreePixmap(d, pm);
         }
-
-        // Try the requested priority in order. Stock cards must match the
-        // visible group; unrelated stock cards can never complete a set.
-        let mut selected: Option<(u8, Vec<usize>, usize)> = None;
-        for visible_needed in (2..=4).rev() {
-            let mut candidates: Vec<(u8, Vec<usize>, usize)> = groups
-                .iter()
-                .filter_map(|(value, indices)| {
-                    if indices.len() < visible_needed {
-                        return None;
-                    }
-                    let stock_needed = 4 - visible_needed;
-                    let stock_available = self.stock.iter().filter(|card| **card == *value).count();
-                    if stock_available < stock_needed {
-                        return None;
-                    }
-                    Some((*value, indices.iter().take(visible_needed).copied().collect(), stock_needed))
-                })
-                .collect();
-
-            // Prefer the set with the most visible cards; ties are stable.
-            candidates.sort_by_key(|(value, indices, _)| (std::cmp::Reverse(indices.len()), indices[0], *value));
-            if let Some(candidate) = candidates.into_iter().next() {
-                selected = Some(candidate);
-                break;
-            }
+        if self.back != 0 {
+            XFreePixmap(d, self.back);
         }
+        self.back = XCreatePixmap(d, self.win, self.width as u32, self.height as u32, depth);
+        let size = self.tile * 2;
+        for &set in &g.sets {
+            let pm = XCreatePixmap(d, self.win, size as u32, size as u32, depth);
+            art::draw(&mut self.p, pm, size, set);
+            self.pictures.insert(set, pm);
+        }
+        XResizeWindow(d, self.win, self.width as u32, self.height as u32);
+        self.round = g.round;
+    }
 
-        if let Some((value, visible_indices, stock_needed)) = selected {
-            for _ in 0..stock_needed {
-                if let Some(position) = self.stock.iter().position(|card| *card == value) {
-                    self.stock.remove(position);
-                }
+    fn cell_at(&self, g: &Game, x: i32, y: i32) -> Option<usize> {
+        if x < self.left || y < HEADER {
+            return None;
+        }
+        let col = ((x - self.left) / self.tile) as usize;
+        let row = ((y - HEADER) / self.tile) as usize;
+        (col < g.cols && row < g.rows).then(|| row * g.cols + col)
+    }
+
+    fn text(&mut self, x: i32, y: i32, rgb: u32, s: &str) {
+        self.p.color(rgb);
+        if let Ok(c) = CString::new(s) {
+            unsafe {
+                XDrawString(self.p.d, self.back, self.p.gc, x, y, c.as_ptr(), s.len() as i32);
             }
-            for index in visible_indices {
-                self.board[index] = None;
-            }
-            self.help_left -= 1;
-            self.score += 40;
-            self.message = "Help: one complete four-card set removed.".into();
-            self.refill();
-            if self.board.iter().all(Option::is_none) {
-                self.round += 1;
-                self.start_round();
-            }
-        } else {
-            self.message = "No complete four-card set is available.".into();
         }
     }
-    fn refill(&mut self) { for c in self.board.iter_mut(){ if c.is_none() { if let Some(v)=self.stock.pop(){*c=Some(v);} } } }
-    fn click(&mut self, idx:usize) {
-        if idx>=self.board.len() || self.board[idx].is_none(){return}
-        if let Some(first)=self.selected {
-            if first==idx {self.selected=None;return}
-            if self.board[first]==self.board[idx] {
-                let v=self.board[first].unwrap();
-                let mut same:Vec<usize>=self.board.iter().enumerate().filter_map(|(i,c)|if *c==Some(v){Some(i)}else{None}).collect();
-                if same.len()>=4 { for i in same.drain(..4){self.board[i]=None;} self.score+=100; self.selected=None; self.refill(); self.message="Set cleared!".into(); }
-                else {self.selected=Some(idx); self.message="Need four cards of the same type.".into();}
-            } else { self.selected=Some(idx); }
-        } else {self.selected=Some(idx);}
-        if self.board.iter().all(Option::is_none) { self.round+=1; self.start_round(); }
+
+    fn tile_at(&mut self, g: &Game, i: usize, dx: i32, dy: i32) {
+        let Some(card) = g.board[i] else { return };
+        let Some(&pm) = self.pictures.get(&(card / 4)) else { return };
+        let t = self.tile;
+        let (r, c) = ((i / g.cols) as i32, (i % g.cols) as i32);
+        let x = self.left + c * t + dx;
+        let y = HEADER + r * t + dy;
+        let q = (card % 4) as i32;
+        unsafe {
+            XCopyArea(self.p.d, pm, self.back, self.p.gc, (q % 2) * t, (q / 2) * t, t as u32, t as u32, x, y);
+        }
+        // Borders only on edges that are not joined, so correct pieces merge.
+        let w = g.cols;
+        let joined = [
+            i >= w && g.linked(i - w, i),
+            i + w < g.board.len() && g.linked(i, i + w),
+            i % w > 0 && g.linked(i - 1, i),
+            i % w + 1 < w && g.linked(i, i + 1),
+        ];
+        let edges = [(x, y, t, 2), (x, y + t - 2, t, 2), (x, y, 2, t), (x + t - 2, y, 2, t)];
+        for (k, &(ex, ey, ew, eh)) in edges.iter().enumerate() {
+            if !joined[k] {
+                self.p.fill(self.back, ex, ey, ew, eh, 0xFFFFFF);
+            }
+        }
+    }
+
+    fn draw(&mut self, g: &Game, drag: Option<&Drag>, selected: Option<usize>) {
+        let back = self.back;
+        let (w, h, t, left) = (self.width, self.height, self.tile, self.left);
+        self.p.fill(back, 0, 0, w, h, 0x1769E0);
+        self.p.fill(back, 0, 0, w, HEADER - 6, 0x6FE6FA);
+        let mode = if is_hard(g.round) { "HARD" } else { "NORMAL" };
+        self.text(MARGIN, 16, 0x10204A, &format!("ROUND {}  {}   SCORE {}", g.round, mode, g.score));
+        self.text(MARGIN, 32, 0x10204A, &format!("STOCK {}", g.pool.len()));
+
+        // Stock stacks above each column (one bar = up to 2 cards).
+        let cols = g.cols;
+        for c in 0..cols {
+            let n = (g.pool.len() + cols - 1 - c) / cols;
+            for k in 0..((n + 1) / 2).min(7) {
+                let y = HEADER - 11 - k as i32 * 4;
+                self.p.fill(back, left + c as i32 * t + 4, y, t - 8, 3, 0xE23B4E);
+            }
+        }
+
+        let moving = drag.map(|d| g.group(d.cell)).unwrap_or_default();
+        for i in 0..g.board.len() {
+            let (x, y) = (left + (i % cols) as i32 * t, HEADER + (i / cols) as i32 * t);
+            self.p.fill(back, x + 1, y + 1, t - 2, t - 2, 0x1258C4);
+            if !moving.contains(&i) {
+                self.tile_at(g, i, 0, 0);
+            }
+        }
+        if let Some(s) = selected {
+            let (x, y) = (left + (s % cols) as i32 * t, HEADER + (s / cols) as i32 * t);
+            for &(ex, ey, ew, eh) in &[(x, y, t, 4), (x, y + t - 4, t, 4), (x, y, 4, t), (x + t - 4, y, 4, t)] {
+                self.p.fill(back, ex, ey, ew, eh, 0xFFE600);
+            }
+        }
+        if let Some(d) = drag {
+            for &i in &moving {
+                self.tile_at(g, i, d.now.0 - d.start.0, d.now.1 - d.start.1);
+            }
+        }
+
+        let fy = h - FOOTER + 8;
+        self.p.fill(back, MARGIN, fy, 100, 28, 0x0D3C8C);
+        self.text(MARGIN + 18, fy + 19, 0xFFFFFF, &format!("HELP ({})", g.help_left));
+        let message = g.message.clone();
+        self.text(MARGIN + 112, fy + 19, 0xFFFFFF, &message);
+        self.text(w - 56, fy + 19, 0xFFFFFF, "Q=quit");
+        self.present();
+    }
+
+    fn present(&self) {
+        unsafe {
+            XCopyArea(self.p.d, self.back, self.win, self.p.gc, 0, 0, self.width as u32, self.height as u32, 0, 0);
+            XFlush(self.p.d);
+        }
     }
 }
 
-fn text(d:*mut Display,w:Window,g:GC,x:i32,y:i32,s:&str) { if let Ok(c)=CString::new(s){ unsafe{XDrawString(d,w,g,x,y,c.as_ptr(),s.len() as i32);} } }
-fn rect(d:*mut Display,w:Window,g:GC,x:i32,y:i32,ww:u32,hh:u32,fill:bool){unsafe{if fill{XFillRectangle(d,w,g,x,y,ww,hh);}else{XDrawRectangle(d,w,g,x,y,ww,hh);}}}
-fn main(){
- unsafe {
- let d=XOpenDisplay(ptr::null()); if d.is_null(){eprintln!("rjigcard: cannot open X11 display");std::process::exit(1);}
- let screen=XDefaultScreen(d); let root=XRootWindow(d,screen);
- let win=XCreateSimpleWindow(d,root,40,40,900,650,1,BLACK,BG);
- let title=CString::new("JigCard - Classic").unwrap(); XStoreName(d,win,title.as_ptr());
- XSelectInput(d,win,ExposureMask|ButtonPressMask|KeyPressMask|StructureNotifyMask);
- XMapWindow(d,win);
- let gc=XCreateGC(d,win,0,ptr::null_mut()); let mut game=Game::new(); let mut running=true;
- while running {
-  while XPending(d)>0 { let mut ev: XEvent=std::mem::zeroed(); XNextEvent(d,&mut ev);
-   match ev.get_type(){
-    Expose=>{},
-    ButtonPress=>{let e=ev.button; if e.y>570 && e.x<160 {game.help();} else if e.y>120 {let col=((e.x-25)/(CARD_W+GAP)).max(0) as usize;let row=((e.y-145)/(CARD_H+GAP)).max(0) as usize;game.click(row*game.cols+col);}},
-    KeyPress=>{let mut e=ev.key; let mut b=[0i8;8]; let n=XLookupString(&mut e,b.as_mut_ptr(),8,ptr::null_mut(),ptr::null_mut()); if n>0 && b[0] as u8==b'q'{running=false;}},
-    _=>{}
-   }
-  }
-  XSetForeground(d,gc,BG); rect(d,win,gc,0,0,900,650,true);
-  XSetForeground(d,gc,BLUE); rect(d,win,gc,0,0,900,28,true); XSetForeground(d,gc,WHITE); text(d,win,gc,12,19,"JigCard");
-  XSetForeground(d,gc,BLACK); text(d,win,gc,24,58,&format!("ROUND: {}   MODE: {}   SCORE: {}",game.round,if game.mode==Mode::Hard{"HARD"}else{"NORMAL"},game.score));
-  text(d,win,gc,24,88,&format!("HELP: {}    STOCK: {}",game.help_left,game.stock.len()));
-  for (i,c) in game.board.iter().enumerate(){let x=25+(i%game.cols) as i32*(CARD_W+GAP);let y=120+(i/game.cols) as i32*(CARD_H+GAP);
-   XSetForeground(d,gc,if game.selected==Some(i){0xA0D0FF}else{WHITE});rect(d,win,gc,x,y,CARD_W as u32,CARD_H as u32,true);
-   XSetForeground(d,gc,BLACK);rect(d,win,gc,x,y,CARD_W as u32,CARD_H as u32,false);
-   if let Some(v)=c {text(d,win,gc,x+27,y+43,&format!("{}",(b'A'+*v) as char));}
-  }
-  XSetForeground(d,gc,BLACK);text(d,win,gc,25,570,&game.message);
-  XSetForeground(d,gc,0x808080);rect(d,win,gc,25,590,120,34,true);XSetForeground(d,gc,WHITE);text(d,win,gc,55,612,"HELP");
-  XFlush(d); std::thread::sleep(Duration::from_millis(33));
- }
- XFreeGC(d,gc); XDestroyWindow(d,win); XCloseDisplay(d);
- }
+fn save_path() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".rjigcard"))
+}
+
+fn main() {
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|t| t.as_nanos() as u64)
+        .unwrap_or(1);
+    let path = save_path();
+    let save = path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| Save::parse(&s));
+    let mut game = Game::new(seed, save);
+    let store = |g: &Game| {
+        if let Some(p) = &path {
+            if let Err(e) = std::fs::write(p, g.serialize()) {
+                eprintln!("rjigcard: cannot save progress: {e}");
+            }
+        }
+    };
+    store(&game);
+
+    unsafe {
+        let d = XOpenDisplay(ptr::null());
+        if d.is_null() {
+            eprintln!("rjigcard: cannot open X11 display");
+            std::process::exit(1);
+        }
+        let screen = XDefaultScreen(d);
+        let win = XCreateSimpleWindow(d, XRootWindow(d, screen), 0, 0, 420, 440, 0, 0, 0);
+        let title = CString::new("JigCard").unwrap();
+        XStoreName(d, win, title.as_ptr());
+        XSelectInput(d, win, ExposureMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask | KeyPressMask);
+        let delete_name = CString::new("WM_DELETE_WINDOW").unwrap();
+        let mut delete = XInternAtom(d, delete_name.as_ptr(), 0);
+        XSetWMProtocols(d, win, &mut delete, 1);
+        let gc = XCreateGC(d, win, 0, ptr::null_mut());
+        XSetGraphicsExposures(d, gc, 0);
+
+        let mut view = View {
+            p: Painter::new(d, gc),
+            win,
+            back: 0,
+            pictures: HashMap::new(),
+            round: 0,
+            tile: 64,
+            width: 420,
+            height: 440,
+            left: MARGIN,
+        };
+        view.prepare(&game);
+        XMapWindow(d, win);
+
+        let mut drag: Option<Drag> = None;
+        let mut selected: Option<usize> = None;
+        let mut running = true;
+        let mut dirty = true;
+        let mut ev: XEvent = std::mem::zeroed();
+
+        while running {
+            // Blocks here when idle. Queued motion events share one redraw.
+            XNextEvent(d, &mut ev);
+            let round = game.round;
+            match ev.get_type() {
+                Expose => dirty = true,
+                ButtonPress if ev.button.button == 1 => {
+                    let (x, y) = (ev.button.x, ev.button.y);
+                    if y >= view.height - FOOTER && x < MARGIN + 100 {
+                        selected = None;
+                        game.help();
+                        dirty = true;
+                    } else if let Some(cell) = view.cell_at(&game, x, y) {
+                        if game.board[cell].is_some() || selected.is_some() {
+                            drag = game.board[cell].map(|_| Drag { cell, start: (x, y), now: (x, y) });
+                            if drag.is_none() {
+                                // Tap on an empty cell moves the selection there.
+                                if let Some(from) = selected.take() {
+                                    game.move_group(from, cell);
+                                }
+                            }
+                            dirty = true;
+                        }
+                    }
+                }
+                MotionNotify => {
+                    if let Some(dr) = drag.as_mut() {
+                        dr.now = (ev.motion.x, ev.motion.y);
+                        dirty = true;
+                    }
+                }
+                ButtonRelease if ev.button.button == 1 => {
+                    if let Some(dr) = drag.take() {
+                        let (dx, dy) = (ev.button.x - dr.start.0, ev.button.y - dr.start.1);
+                        if dx.abs() < view.tile / 3 && dy.abs() < view.tile / 3 {
+                            // Tap-tap: select, then choose a destination.
+                            match selected.take() {
+                                Some(from) if from != dr.cell => {
+                                    game.move_group(from, dr.cell);
+                                }
+                                Some(_) => {}
+                                None => selected = Some(dr.cell),
+                            }
+                        } else {
+                            selected = None;
+                            let t = view.tile;
+                            let col = (dr.cell % game.cols) as i32 + (dx + t / 2).div_euclid(t);
+                            let row = (dr.cell / game.cols) as i32 + (dy + t / 2).div_euclid(t);
+                            if col >= 0 && col < game.cols as i32 && row >= 0 && row < game.rows as i32 {
+                                game.move_group(dr.cell, row as usize * game.cols + col as usize);
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+                KeyPress => {
+                    let key = XLookupKeysym(&mut ev.key, 0);
+                    if key == 'q' as KeySym {
+                        running = false;
+                    }
+                }
+                ClientMessage => {
+                    if ev.client_message.data.get_long(0) as Atom == delete {
+                        running = false;
+                    }
+                }
+                _ => {}
+            }
+            if game.round != round {
+                drag = None;
+                selected = None;
+                store(&game);
+                view.prepare(&game);
+                dirty = true;
+            }
+            if dirty && running && XPending(d) == 0 {
+                view.draw(&game, drag.as_ref(), selected);
+                dirty = false;
+            }
+        }
+
+        for (_, pm) in view.pictures.drain() {
+            XFreePixmap(d, pm);
+        }
+        XFreePixmap(d, view.back);
+        XFreeGC(d, gc);
+        XDestroyWindow(d, win);
+        XCloseDisplay(d);
+    }
 }
