@@ -34,9 +34,9 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          CARGO_VERSION="$(sed -n 's/^version = "\\(.*\\)"/\\1/p' Cargo.toml | head -n 1)"
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           VERSION="${INPUT_VERSION:-$CARGO_VERSION}"
-          echo "$VERSION" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -85,8 +85,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \\
-            -f ref="refs/tags/${RELEASE_TAG}" \\
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
             -f sha="${GITHUB_SHA}"
 
       - name: Publish GitHub Release
@@ -99,8 +99,8 @@ jobs:
         run: |
           set -eu
           ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
-          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \\
-            --title "rjigcard ${RELEASE_TAG}" \\
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
+            --title "rjigcard ${RELEASE_TAG}" \
             --notes "Built in Alpine Linux 3.25 ARMv6 (armhf) for Raspberry Pi 1 with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
