@@ -13,7 +13,7 @@ sudo apk add rjigcard
 Or unpack the archive from [Releases](https://github.com/dev-sutriadi/oldraspi-jigcard/releases):
 
 ```sh
-sudo tar -C / -xzf rjigcard-v0.2.0-armv6.tar.gz
+sudo tar -C / -xzf rjigcard-v0.3.0-armv6.tar.gz
 ```
 
 ## Build and run
@@ -34,18 +34,17 @@ Each picture is cut into four cards (2x2). Drag a card, or a group already joine
 tap-tap also works. A finished picture is removed, the cards above fall down and the stock refills
 the board. Clear the board and the stock to finish the round. Press **Q** to quit.
 
-There are 60 pictures made from 14 photographs, all with an effect: cartoon, playdough, screen print, stained
-glass, neon, coloured pencil, toy bricks, RGB channel and hue changes, two-colour tones, thermal,
-emboss, oil paint and swirl. A round avoids showing the same photo twice,
-and a picture used in a round rests for the next 3 rounds. Cards are portrait (5:7).
+There are 70 pictures: landscapes, animals, flowers and sea life. A picture used in a round rests
+for the next 3 rounds. Cards are portrait (5:7).
 
 ## Changing the pictures
 
 The pictures are stored as 144x200, 256-colour data in `assets/photos/` (no EXIF or location data).
-`tools/photos.py LIST assets/photos` (needs Pillow and numpy) rebuilds them from a list of
-`path cx cy zoom` lines. If the number of photos changes, update `PHOTOS` in `src/game.rs`.
+`tools/sheet.py SHEET assets/photos` (needs Pillow) cuts them from one image holding a 10x7 grid
+separated by dark lines. If the number of pictures changes, update `TOTAL_SETS` in `src/game.rs`
+and the list in `src/art.rs`.
 
-The photographs belong to their author and are not covered by the MIT license of the code.
+The card artwork was supplied by the author and is not covered by the MIT license of the code.
 
 ## Rounds and help
 

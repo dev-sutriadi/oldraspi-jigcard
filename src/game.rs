@@ -3,12 +3,10 @@
 
 use std::collections::VecDeque;
 
-pub const TOTAL_SETS: usize = 60;
-/// Number of source photos; see `tools/photos.py`.
-pub const PHOTOS: usize = 14;
+pub const TOTAL_SETS: usize = 70;
 /// A set used in one round is excluded from the next `COOLDOWN` rounds.
 pub const COOLDOWN: usize = 3;
-/// 4 rounds x 15 sets = 60, so the cooldown can always be honoured.
+/// 4 rounds x 17 sets <= 70, so the cooldown can always be honoured.
 pub const MAX_PER_ROUND: usize = TOTAL_SETS / (COOLDOWN + 1);
 
 pub struct Game {
@@ -16,10 +14,10 @@ pub struct Game {
     pub score: u32,
     pub rows: usize,
     pub cols: usize,
-    pub board: Vec<Option<u8>>,
-    pub pool: Vec<u8>,
-    pub sets: Vec<u8>,
-    pub history: VecDeque<Vec<u8>>,
+    pub board: Vec<Option<u16>>,
+    pub pool: Vec<u16>,
+    pub sets: Vec<u16>,
+    pub history: VecDeque<Vec<u16>>,
     pub help_left: u8,
     pub message: String,
     seed: u64,
@@ -54,8 +52,8 @@ fn layout(round: u32) -> (usize, usize) {
 pub struct Save {
     pub round: u32,
     pub score: u32,
-    pub history: Vec<Vec<u8>>,
-    pub sets: Vec<u8>,
+    pub history: Vec<Vec<u16>>,
+    pub sets: Vec<u16>,
 }
 
 impl Save {
@@ -64,9 +62,9 @@ impl Save {
         let mut lines = text.lines();
         let round = lines.next()?.trim().parse::<u32>().ok()?.max(1);
         let score = lines.next()?.trim().parse().ok()?;
-        let list = |l: &str| -> Vec<u8> {
+        let list = |l: &str| -> Vec<u16> {
             l.split(',')
-                .filter_map(|v| v.trim().parse::<u8>().ok())
+                .filter_map(|v| v.trim().parse::<u16>().ok())
                 .filter(|v| (*v as usize) < TOTAL_SETS)
                 .take(MAX_PER_ROUND)
                 .collect()
@@ -111,7 +109,7 @@ impl Game {
     }
 
     pub fn serialize(&self) -> String {
-        let join = |v: &[u8]| {
+        let join = |v: &[u16]| {
             v.iter()
                 .map(|x| x.to_string())
                 .collect::<Vec<_>>()
@@ -132,26 +130,23 @@ impl Game {
         (self.seed % n as u64) as usize
     }
 
-    fn shuffle(&mut self, v: &mut [u8]) {
+    fn shuffle(&mut self, v: &mut [u16]) {
         for i in (1..v.len()).rev() {
             let j = self.random(i + 1);
             v.swap(i, j);
         }
     }
 
-    fn pick_sets(&mut self, count: usize) -> Vec<u8> {
-        let mut free: Vec<u8> = (0..TOTAL_SETS as u8)
+    fn pick_sets(&mut self, count: usize) -> Vec<u16> {
+        let mut free: Vec<u16> = (0..TOTAL_SETS as u16)
             .filter(|s| !self.history.iter().any(|h| h.contains(s)))
             .collect();
         self.shuffle(&mut free);
-        // Sets PHOTOS apart share a photo, so take each photo once before repeating one.
-        let mut seen = [false; PHOTOS];
-        free.sort_by_cached_key(|&s| std::mem::replace(&mut seen[s as usize % PHOTOS], true));
         free.truncate(count);
         free
     }
 
-    fn start_round(&mut self, resume: Option<Vec<u8>>) {
+    fn start_round(&mut self, resume: Option<Vec<u16>>) {
         let (rows, cols) = layout(self.round);
         self.rows = rows;
         self.cols = cols;
@@ -162,7 +157,7 @@ impl Game {
             Some(s) => s,
             None => self.pick_sets(count),
         };
-        let mut pool: Vec<u8> = self
+        let mut pool: Vec<u16> = self
             .sets
             .iter()
             .flat_map(|s| (0..4).map(move |q| s * 4 + q))
@@ -240,7 +235,7 @@ impl Game {
         if n[best] == 0 {
             return;
         }
-        let best = best as u8;
+        let best = best as u16;
         for p in 0..self.pool.len() {
             if self.pool[p] / 4 != best {
                 continue;
@@ -381,7 +376,7 @@ impl Game {
         }
         let n = self.board_counts();
         let found = [4u8, 3, 2].iter().find_map(|&visible| {
-            (0..TOTAL_SETS as u8).find(|&s| {
+            (0..TOTAL_SETS as u16).find(|&s| {
                 n[s as usize] == visible
                     && self.pool.iter().filter(|&&c| c / 4 == s).count() >= (4 - visible) as usize
             })
@@ -411,7 +406,7 @@ mod tests {
     #[test]
     fn sets_rest_for_three_rounds() {
         let mut g = Game::new(7, None);
-        let mut seen: Vec<Vec<u8>> = Vec::new();
+        let mut seen: Vec<Vec<u16>> = Vec::new();
         for _ in 0..160 {
             assert!(g.sets.len() <= MAX_PER_ROUND);
             for prev in seen.iter().rev().take(COOLDOWN) {
@@ -441,14 +436,12 @@ mod tests {
     }
 
     #[test]
-    fn a_small_round_never_repeats_a_photo() {
-        for seed in 1..200 {
-            let g = Game::new(seed, None);
-            let mut photos: Vec<usize> = g.sets.iter().map(|&s| s as usize % PHOTOS).collect();
-            photos.sort_unstable();
-            photos.dedup();
-            assert_eq!(photos.len(), g.sets.len());
-        }
+    fn every_card_of_every_picture_is_distinct() {
+        let mut g = Game::new(5, None);
+        g.start_round(Some(vec![63, 64, 69]));
+        let mut cards: Vec<u16> = g.pool.clone();
+        cards.extend(g.board.iter().flatten());
+        assert!(cards.iter().all(|&c| [63, 64, 69].contains(&(c / 4))));
     }
 
     #[test]

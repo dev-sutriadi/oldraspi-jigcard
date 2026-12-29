@@ -22,7 +22,7 @@ struct View {
     p: Painter,
     win: Window,
     back: Pixmap,
-    pictures: HashMap<u8, Pixmap>,
+    pictures: HashMap<u16, Pixmap>,
     round: u32,
     /// Size of one card (a quarter of a picture), portrait 5:7.
     tw: i32,
