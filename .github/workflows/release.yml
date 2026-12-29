@@ -4,58 +4,73 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (for example 0.1.0)'
+        description: "Release version without the v prefix"
         required: true
-        default: '0.1.0'
+        default: "0.1.0"
+        type: string
       prerelease:
-        description: 'Mark as prerelease'
-        type: boolean
+        description: "Mark this release as a prerelease"
         required: true
         default: true
-  push:
-    tags: ['v*']
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+
+      # Build inside a real 32-bit ARMv6 Alpine environment. This avoids
+      # mixing a glibc cross-linker with an ARM musl Rust target.
+      - name: Build on ARMv6 Alpine
+        uses: uraimo/run-on-arch-action@v3
         with:
-          targets: arm-unknown-linux-musleabihf
-      - name: Install ARMv6 cross linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools gcc-arm-linux-gnueabihf
-          echo 'CC_arm_unknown_linux_musleabihf=arm-linux-gnueabihf-gcc' >> "$GITHUB_ENV"
-          echo 'CARGO_TARGET_ARM_UNKNOWN_LINUX_MUSLEABIHF_LINKER=arm-linux-gnueabihf-gcc' >> "$GITHUB_ENV"
-      - name: Build ARMv6
-        run: |
-          RUSTFLAGS="-C target-cpu=arm1176jzf-s -C link-arg=-Wl,--as-needed" cargo build --release --target arm-unknown-linux-musleabihf
-      - name: Package
-        run: |
-          mkdir -p dist/usr/bin
-          install -m755 target/arm-unknown-linux-musleabihf/release/rjigcard dist/usr/bin/rjigcard
-          tar -czf rjigcard-${GITHUB_REF_NAME:-v${{ inputs.version }}}-armv6.tar.gz -C dist .
-          sha256sum rjigcard-*-armv6.tar.gz > SHA256SUMS
-      - name: Create tag for manual release
-        if: github.event_name == 'workflow_dispatch'
+          arch: armv6
+          distro: alpine_latest
+          githubToken: ${{ github.token }}
+          install: |
+            apk update
+            apk add --no-cache build-base rust cargo x11-dev binutils
+          run: |
+            set -eu
+            test "$(uname -m)" = "armv6l"
+            cargo build --release
+            file target/release/rjigcard
+            install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
+            tar -czf rjigcard-v${{ inputs.version }}-armv6.tar.gz -C dist .
+            sha256sum rjigcard-v${{ inputs.version }}-armv6.tar.gz > SHA256SUMS
+
+      - name: Validate release version and tag availability
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          TAG="v${VERSION}"
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
-            echo "Tag ${TAG} already exists" >&2; exit 1
+          set -eu
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          TAG="v$VERSION"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists; refusing to overwrite it." >&2
+            exit 1
           fi
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${GITHUB_SHA}"
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-      - name: Create GitHub Release
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Create and push tag after successful build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
-          gh release create "${TAG}" rjigcard-*-armv6.tar.gz SHA256SUMS --title "rjigcard ${TAG}" --notes "ARMv6 build for Alpine Linux/X11. Requires physical Raspberry Pi 1 validation." ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease && '--prerelease' || '' }}
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f ref="refs/tags/${RELEASE_TAG}" \
+            -f sha="${GITHUB_SHA}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${RELEASE_TAG}" \
+            "rjigcard-${RELEASE_TAG}-armv6.tar.gz" SHA256SUMS \
+            --title "rjigcard ${RELEASE_TAG}" \
+            --notes "ARMv6 build for Alpine Linux with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
+          ${{ inputs.prerelease && 'gh release edit "$RELEASE_TAG" --prerelease' || 'true' }}
