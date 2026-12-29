@@ -13,7 +13,7 @@ sudo apk add rjigcard
 Or unpack the archive from [Releases](https://github.com/dev-sutriadi/oldraspi-jigcard/releases):
 
 ```sh
-sudo tar -C / -xzf rjigcard-v0.3.0-armv6.tar.gz
+sudo tar -C / -xzf rjigcard-v0.4.0-armv6.tar.gz
 ```
 
 ## Build and run
@@ -31,8 +31,10 @@ Runtime requires an X11 server with `DISPLAY` set. Progress is saved in `~/.rjig
 ## How to play
 
 Each picture is cut into four cards (2x2). Drag a card, or a group already joined, to another place;
-tap-tap also works. A finished picture is removed, the cards above fall down and the stock refills
-the board. Clear the board and the stock to finish the round. Press **Q** to quit.
+tap-tap also works. A finished picture is removed, the cards above fall down and the reserve above
+each emptied column drops into it: 4 reserve cards per column in Normal rounds, 6 in Hard rounds.
+Clear the board and the reserves to finish the round. The window can be resized or maximized; the
+cards scale with it. Press **Q** to quit.
 
 There are 70 pictures: landscapes, animals, sea life and flowers. A picture used in a round rests for
 the next 3 rounds. Cards are portrait (5:7).
@@ -45,6 +47,7 @@ dark lines separate the pictures. If the number of pictures changes, update `TOT
 `src/game.rs` and the list in `src/art.rs`.
 
 The pictures were supplied by the author and are not covered by the MIT license of the code.
+`assets/back.bin` is the card back of Ruztpi Solitaire, in the same format.
 
 ## Rounds and help
 
@@ -54,7 +57,7 @@ The pictures were supplied by the author and are not covered by the MIT license 
   - Rounds 51-100: 4x5 / 6x6.
   - Round 101 onward: 4x6 / 6x7.
 - **HELP** removes one picture: 3 uses per Normal round, 1 per Hard round. It looks for 4 matching
-  cards on the board, then 3 on the board plus 1 in stock, then 2 plus 2.
+  cards on the board, then 3 on the board plus 1 in reserve, then 2 plus 2.
 
 ## Releases
 

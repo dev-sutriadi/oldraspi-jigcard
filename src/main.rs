@@ -5,12 +5,24 @@ mod game;
 
 use art::Painter;
 use game::{is_hard, Game, Save};
-use std::{collections::HashMap, ffi::CString, path::PathBuf, ptr};
+use std::{
+    collections::HashMap,
+    ffi::CString,
+    path::PathBuf,
+    ptr,
+    time::{Duration, Instant},
+};
 use x11::xlib::*;
 
 const HEADER: i32 = 72;
 const FOOTER: i32 = 44;
 const MARGIN: i32 = 10;
+const MIN_WIDTH: i32 = 420;
+/// Largest card: the pictures are 144 wide for two cards, so this is already a 2x enlargement.
+const MAX_CARD: i32 = 144;
+/// A drag is redrawn at most this often. A pen tablet reports far more often than a mouse, and
+/// drawing every sample keeps the X server too busy to move the pointer smoothly on a Pi 1.
+const DRAG_FRAME: Duration = Duration::from_millis(33);
 
 struct Drag {
     cell: usize,
@@ -22,57 +34,106 @@ struct View {
     p: Painter,
     win: Window,
     back: Pixmap,
+    /// The scene without the cards being dragged, kept for the length of a drag.
+    still: Pixmap,
+    /// Where the dragged cards were last drawn: x, y, width, height.
+    shown: Option<(i32, i32, i32, i32)>,
+    card_back: Pixmap,
     pictures: HashMap<u8, Pixmap>,
     round: u32,
     /// Size of one card (a quarter of a picture), portrait 5:7.
     tw: i32,
     th: i32,
+    /// Window size.
     width: i32,
     height: i32,
     left: i32,
+    /// Top of the board; the reserves sit above it.
+    top: i32,
+    /// The size this program last asked for, to tell whether the user has resized the window.
+    asked: (i32, i32),
 }
 
 impl View {
-    /// Rebuild the cached pictures and back buffer once per round.
+    /// Largest card that fits `w` x `h`, with one extra row of height for the reserves.
+    fn fit(g: &Game, w: i32, h: i32, max: i32) -> (i32, i32) {
+        let fit_w = (w - 2 * MARGIN) / g.cols as i32;
+        let fit_h = (h - HEADER - FOOTER) / (g.rows as i32 + 1);
+        let tw = fit_w.min(fit_h * 5 / 7).min(max).max(32) & !1;
+        (tw, (tw * 7 / 5) & !1)
+    }
+
+    /// The window size this round would like on this screen.
+    unsafe fn natural(&self, g: &Game) -> (i32, i32) {
+        let d = self.p.d;
+        let screen = XDefaultScreen(d);
+        let (tw, th) = Self::fit(
+            g,
+            XDisplayWidth(d, screen),
+            XDisplayHeight(d, screen) - 60,
+            72,
+        );
+        (
+            (g.cols as i32 * tw + 2 * MARGIN).max(MIN_WIDTH),
+            (g.rows as i32 + 1) * th + HEADER + FOOTER,
+        )
+    }
+
+    /// On a new round, size the window for it unless the user has chosen a size.
     unsafe fn prepare(&mut self, g: &Game) {
         if self.round == g.round {
             return;
         }
-        let d = self.p.d;
-        let screen = XDefaultScreen(d);
-        let depth = XDefaultDepth(d, screen) as u32;
-        let (cols, rows) = (g.cols as i32, g.rows as i32);
-        let fit_w = (XDisplayWidth(d, screen) - 2 * MARGIN) / cols;
-        let fit_h = (XDisplayHeight(d, screen) - HEADER - FOOTER - 60) / rows;
-        self.tw = fit_w.min(fit_h * 5 / 7).min(72).max(32) & !1;
-        self.th = (self.tw * 7 / 5) & !1;
-        self.width = (cols * self.tw + 2 * MARGIN).max(420);
-        self.height = rows * self.th + HEADER + FOOTER;
-        self.left = (self.width - cols * self.tw) / 2;
+        self.round = g.round;
+        if (self.width, self.height) == self.asked {
+            let (w, h) = self.natural(g);
+            self.asked = (w, h);
+            (self.width, self.height) = (w, h);
+            XResizeWindow(self.p.d, self.win, w as u32, h as u32);
+        }
+        self.rebuild(g);
+    }
 
-        for (_, pm) in self.pictures.drain() {
-            XFreePixmap(d, pm);
-        }
-        if self.back != 0 {
-            XFreePixmap(d, self.back);
-        }
-        self.back = XCreatePixmap(d, self.win, self.width as u32, self.height as u32, depth);
+    /// Fit the cards to the window and rebuild the cached pictures and buffers.
+    unsafe fn rebuild(&mut self, g: &Game) {
+        let d = self.p.d;
+        let depth = XDefaultDepth(d, XDefaultScreen(d)) as u32;
+        (self.tw, self.th) = Self::fit(g, self.width, self.height, MAX_CARD);
+        self.left = (self.width - g.cols as i32 * self.tw) / 2;
+        self.top = HEADER + self.th;
+
+        self.free();
+        let (w, h) = (self.width as u32, self.height as u32);
+        self.back = XCreatePixmap(d, self.win, w, h, depth);
+        self.still = XCreatePixmap(d, self.win, w, h, depth);
+        self.card_back = XCreatePixmap(d, self.win, self.tw as u32, self.th as u32, depth);
+        art::draw_back(&mut self.p, self.card_back, self.tw, self.th);
         let (pw, ph) = (self.tw * 2, self.th * 2);
         for &set in &g.sets {
             let pm = XCreatePixmap(d, self.win, pw as u32, ph as u32, depth);
             art::draw(&mut self.p, pm, pw, ph, set);
             self.pictures.insert(set, pm);
         }
-        XResizeWindow(d, self.win, self.width as u32, self.height as u32);
-        self.round = g.round;
+    }
+
+    unsafe fn free(&mut self) {
+        let d = self.p.d;
+        for (_, pm) in self.pictures.drain() {
+            XFreePixmap(d, pm);
+        }
+        for pm in [self.back, self.still, self.card_back] {
+            if pm != 0 {
+                XFreePixmap(d, pm);
+            }
+        }
     }
 
     fn cell_at(&self, g: &Game, x: i32, y: i32) -> Option<usize> {
-        if x < self.left || y < HEADER {
+        if x < self.left || y < self.top {
             return None;
         }
         let col = ((x - self.left) / self.tw) as usize;
-        let row = ((y - HEADER) / self.th) as usize;
+        let row = ((y - self.top) / self.th) as usize;
         (col < g.cols && row < g.rows).then(|| row * g.cols + col)
     }
 
@@ -101,7 +162,7 @@ impl View {
         let (tw, th) = (self.tw, self.th);
         let (r, c) = ((i / g.cols) as i32, (i % g.cols) as i32);
         let x = self.left + c * tw + dx;
-        let y = HEADER + r * th + dy;
+        let y = self.top + r * th + dy;
         let q = (card % 4) as i32;
         unsafe {
             XCopyArea(
@@ -138,10 +199,41 @@ impl View {
         }
     }
 
-    fn draw(&mut self, g: &Game, drag: Option<&Drag>, selected: Option<usize>) {
+    /// Reserves as a cascade of card backs above each column, the next card to fall in front.
+    fn reserves(&mut self, g: &Game) {
+        let (tw, th) = (self.tw, self.th);
+        let step = (th / 10).max(4);
+        for (c, stock) in g.stocks.iter().enumerate() {
+            let n = stock.len() as i32;
+            for k in 0..n {
+                // Covered cards show one strip; the front card shows half of itself.
+                let h = if k + 1 == n { th / 2 } else { step };
+                let x = self.left + c as i32 * tw + 2;
+                let y = self.top - 4 - th / 2 - (n - 1 - k) * step;
+                unsafe {
+                    XCopyArea(
+                        self.p.d,
+                        self.card_back,
+                        self.back,
+                        self.p.gc,
+                        2,
+                        0,
+                        (tw - 4) as u32,
+                        h as u32,
+                        x,
+                        y,
+                    );
+                }
+                self.p.fill(self.back, x, y, tw - 4, 1, 0xFFFFFF);
+            }
+        }
+    }
+
+    /// Draw everything except the `moving` cards into the back buffer.
+    fn scene(&mut self, g: &Game, moving: &[usize], selected: Option<usize>) {
         let back = self.back;
         let (tw, th) = (self.tw, self.th);
-        let (w, h, left) = (self.width, self.height, self.left);
+        let (w, h, left, top) = (self.width, self.height, self.left, self.top);
         self.p.fill(back, 0, 0, w, h, 0x1769E0);
         self.p.fill(back, 0, 0, w, HEADER - 6, 0x6FE6FA);
         let mode = if is_hard(g.round) { "HARD" } else { "NORMAL" };
@@ -151,35 +243,19 @@ impl View {
             0x10204A,
             &format!("ROUND {}  {}   SCORE {}", g.round, mode, g.score),
         );
-        self.text(MARGIN, 32, 0x10204A, &format!("STOCK {}", g.pool.len()));
+        self.text(MARGIN, 32, 0x10204A, &format!("STOCK {}", g.stock_len()));
+        self.reserves(g);
 
-        // Stock stacks above each column (one bar = up to 2 cards).
         let cols = g.cols;
-        for c in 0..cols {
-            let n = (g.pool.len() + cols - 1 - c) / cols;
-            for k in 0..((n + 1) / 2).min(7) {
-                let y = HEADER - 11 - k as i32 * 4;
-                self.p
-                    .fill(back, left + c as i32 * tw + 4, y, tw - 8, 3, 0xE23B4E);
-            }
-        }
-
-        let moving = drag.map(|d| g.group(d.cell)).unwrap_or_default();
         for i in 0..g.board.len() {
-            let (x, y) = (
-                left + (i % cols) as i32 * tw,
-                HEADER + (i / cols) as i32 * th,
-            );
+            let (x, y) = (left + (i % cols) as i32 * tw, top + (i / cols) as i32 * th);
             self.p.fill(back, x + 1, y + 1, tw - 2, th - 2, 0x1258C4);
             if !moving.contains(&i) {
                 self.tile_at(g, i, 0, 0);
             }
         }
         if let Some(s) = selected {
-            let (x, y) = (
-                left + (s % cols) as i32 * tw,
-                HEADER + (s / cols) as i32 * th,
-            );
+            let (x, y) = (left + (s % cols) as i32 * tw, top + (s / cols) as i32 * th);
             for &(ex, ey, ew, eh) in &[
                 (x, y, tw, 4),
                 (x, y + th - 4, tw, 4),
@@ -187,11 +263,6 @@ impl View {
                 (x + tw - 4, y, 4, th),
             ] {
                 self.p.fill(back, ex, ey, ew, eh, 0xFFE600);
-            }
-        }
-        if let Some(d) = drag {
-            for &i in &moving {
-                self.tile_at(g, i, d.now.0 - d.start.0, d.now.1 - d.start.1);
             }
         }
 
@@ -206,24 +277,66 @@ impl View {
         let message = g.message.clone();
         self.text(MARGIN + 112, fy + 19, 0xFFFFFF, &message);
         self.text(w - 56, fy + 19, 0xFFFFFF, "Q=quit");
-        self.present();
     }
 
-    fn present(&self) {
+    fn draw(&mut self, g: &Game, selected: Option<usize>) {
+        self.shown = None;
+        self.scene(g, &[], selected);
+        self.copy(self.back, self.win, (0, 0, self.width, self.height));
+        unsafe {
+            XFlush(self.p.d);
+        }
+    }
+
+    /// Redraw only what a drag changes: where the cards were and where they are now.
+    fn draw_drag(&mut self, g: &Game, drag: &Drag, selected: Option<usize>) {
+        let moving = g.group(drag.cell);
+        let (dx, dy) = (drag.now.0 - drag.start.0, drag.now.1 - drag.start.1);
+        let (cols, tw, th) = (g.cols, self.tw, self.th);
+        let c0 = moving.iter().map(|i| i % cols).min().unwrap_or(0) as i32;
+        let c1 = moving.iter().map(|i| i % cols).max().unwrap_or(0) as i32;
+        let r0 = moving.iter().map(|i| i / cols).min().unwrap_or(0) as i32;
+        let r1 = moving.iter().map(|i| i / cols).max().unwrap_or(0) as i32;
+        let now = (
+            self.left + c0 * tw + dx,
+            self.top + r0 * th + dy,
+            (c1 - c0 + 1) * tw,
+            (r1 - r0 + 1) * th,
+        );
+        if self.shown == Some(now) {
+            return;
+        }
+        let dirty = match self.shown {
+            // First frame of this drag: keep the scene without the moving cards.
+            None => {
+                self.scene(g, &moving, selected);
+                self.copy(self.back, self.still, (0, 0, self.width, self.height));
+                (0, 0, self.width, self.height)
+            }
+            Some(old) => {
+                self.copy(self.still, self.back, old);
+                let (x, y) = (old.0.min(now.0), old.1.min(now.1));
+                let right = (old.0 + old.2).max(now.0 + now.2);
+                let bottom = (old.1 + old.3).max(now.1 + now.3);
+                (x, y, right - x, bottom - y)
+            }
+        };
+        for &i in &moving {
+            self.tile_at(g, i, dx, dy);
+        }
+        self.shown = Some(now);
+        self.copy(self.back, self.win, dirty);
+        unsafe {
+            XFlush(self.p.d);
+        }
+    }
+
+    /// Copy one rectangle between drawables, at the same place in both.
+    fn copy(&self, from: Drawable, to: Drawable, (x, y, w, h): (i32, i32, i32, i32)) {
         unsafe {
             XCopyArea(
-                self.p.d,
-                self.back,
-                self.win,
-                self.p.gc,
-                0,
-                0,
-                self.width as u32,
-                self.height as u32,
-                0,
-                0,
+                self.p.d, from, to, self.p.gc, x, y, w as u32, h as u32, x, y,
             );
-            XFlush(self.p.d);
         }
     }
 }
@@ -267,7 +380,12 @@ fn main() {
         XSelectInput(
             d,
             win,
-            ExposureMask | ButtonPressMask | ButtonReleaseMask | Button1MotionMask | KeyPressMask,
+            ExposureMask
+                | ButtonPressMask
+                | ButtonReleaseMask
+                | Button1MotionMask
+                | KeyPressMask
+                | StructureNotifyMask,
         );
         let delete_name = CString::new("WM_DELETE_WINDOW").unwrap();
         let mut delete = XInternAtom(d, delete_name.as_ptr(), 0);
@@ -279,6 +397,9 @@ fn main() {
             p: Painter::new(d, gc),
             win,
             back: 0,
+            still: 0,
+            shown: None,
+            card_back: 0,
             pictures: HashMap::new(),
             round: 0,
             tw: 50,
@@ -286,6 +407,8 @@ fn main() {
             width: 420,
             height: 440,
             left: MARGIN,
+            top: HEADER + 70,
+            asked: (420, 440),
         };
         view.prepare(&game);
         XMapWindow(d, win);
@@ -294,6 +417,11 @@ fn main() {
         let mut selected: Option<usize> = None;
         let mut running = true;
         let mut dirty = true;
+        // Only the dragged cards moved.
+        let mut moved = false;
+        let mut frame = Instant::now();
+        // A new window size not yet applied.
+        let mut resized: Option<(i32, i32)> = None;
         let mut ev: XEvent = std::mem::zeroed();
 
         while running {
@@ -328,8 +456,11 @@ fn main() {
                 MotionNotify => {
                     if let Some(dr) = drag.as_mut() {
                         dr.now = (ev.motion.x, ev.motion.y);
-                        dirty = true;
+                        moved = true;
                     }
+                }
+                ConfigureNotify => {
+                    resized = Some((ev.configure.width, ev.configure.height));
                 }
                 ButtonRelease if ev.button.button == 1 => {
                     if let Some(dr) = drag.take() {
@@ -379,16 +510,41 @@ fn main() {
                 view.prepare(&game);
                 dirty = true;
             }
-            if dirty && running && XPending(d) == 0 {
-                view.draw(&game, drag.as_ref(), selected);
+            if !running || XPending(d) != 0 {
+                continue;
+            }
+            if let Some(size) = resized.take() {
+                if size != (view.width, view.height) {
+                    (view.width, view.height) = size;
+                    view.rebuild(&game);
+                    drag = None;
+                    dirty = true;
+                }
+            }
+            if dirty {
+                view.draw(&game, selected);
                 dirty = false;
+                // The full redraw took the dragged cards off the window.
+                moved = drag.is_some();
+            }
+            if moved {
+                if let Some(dr) = drag.as_ref() {
+                    // Let further samples pile up, then draw only the newest position.
+                    let wait = DRAG_FRAME.saturating_sub(frame.elapsed());
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
+                        if XPending(d) != 0 {
+                            continue;
+                        }
+                    }
+                    view.draw_drag(&game, dr, selected);
+                    frame = Instant::now();
+                }
+                moved = false;
             }
         }
 
-        for (_, pm) in view.pictures.drain() {
-            XFreePixmap(d, pm);
-        }
-        XFreePixmap(d, view.back);
+        view.free();
         XFreeGC(d, gc);
         XDestroyWindow(d, win);
         XCloseDisplay(d);

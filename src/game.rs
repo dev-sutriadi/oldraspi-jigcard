@@ -6,8 +6,9 @@ use std::collections::VecDeque;
 pub const TOTAL_SETS: usize = 70;
 /// A set used in one round is excluded from the next `COOLDOWN` rounds.
 pub const COOLDOWN: usize = 3;
-/// 4 rounds x 17 sets = 68 of 70, so the cooldown can always be honoured.
-pub const MAX_PER_ROUND: usize = TOTAL_SETS / (COOLDOWN + 1);
+/// The biggest deal (hard, 6x7 board). Only one round in five is hard, so four rounds in a row
+/// use at most 21 + 3 x 12 sets and the cooldown can always be honoured.
+pub const MAX_PER_ROUND: usize = 21;
 
 pub struct Game {
     pub round: u32,
@@ -15,7 +16,8 @@ pub struct Game {
     pub rows: usize,
     pub cols: usize,
     pub board: Vec<Option<u16>>,
-    pub pool: Vec<u16>,
+    /// Reserve cards waiting above each column; the last one falls first.
+    pub stocks: Vec<Vec<u16>>,
     pub sets: Vec<u8>,
     pub history: VecDeque<Vec<u8>>,
     pub help_left: u8,
@@ -25,6 +27,15 @@ pub struct Game {
 
 pub fn is_hard(round: u32) -> bool {
     round % 5 == 0
+}
+
+/// Reserve cards per column.
+pub fn reserve(round: u32) -> usize {
+    if is_hard(round) {
+        6
+    } else {
+        4
+    }
 }
 
 fn layout(round: u32) -> (usize, usize) {
@@ -88,7 +99,7 @@ impl Game {
             rows: 4,
             cols: 4,
             board: Vec::new(),
-            pool: Vec::new(),
+            stocks: Vec::new(),
             sets: Vec::new(),
             history: VecDeque::new(),
             help_left: 3,
@@ -152,10 +163,12 @@ impl Game {
         self.cols = cols;
         self.help_left = if is_hard(self.round) { 1 } else { 3 };
         let cells = rows * cols;
-        let count = ((cells + 3) / 4 + 4).min(MAX_PER_ROUND);
+        // Always a multiple of four cards for every layout.
+        let count = (cells + cols * reserve(self.round)) / 4;
+        // A save from an older version may hold a different number of sets.
         self.sets = match resume {
-            Some(s) => s,
-            None => self.pick_sets(count),
+            Some(s) if s.len() == count => s,
+            _ => self.pick_sets(count),
         };
         let mut pool: Vec<u16> = self
             .sets
@@ -163,8 +176,12 @@ impl Game {
             .flat_map(|s| (0..4).map(move |q| u16::from(*s) * 4 + q))
             .collect();
         self.shuffle(&mut pool);
-        self.pool = pool;
-        self.board = vec![None; cells];
+        // The board takes its cards first; the rest are the reserves.
+        self.board = pool.drain(..cells).map(Some).collect();
+        self.stocks = pool
+            .chunks(reserve(self.round))
+            .map(<[u16]>::to_vec)
+            .collect();
         self.message = format!(
             "Round {} - {}",
             self.round,
@@ -192,7 +209,7 @@ impl Game {
     fn refill(&mut self) {
         for i in (0..self.board.len()).rev() {
             if self.board[i].is_none() {
-                self.board[i] = self.pool.pop();
+                self.board[i] = self.stocks[i % self.cols].pop();
             }
         }
     }
@@ -236,20 +253,22 @@ impl Game {
             return;
         }
         let best = best as u16;
-        for p in 0..self.pool.len() {
-            if self.pool[p] / 4 != best {
-                continue;
-            }
-            let others: Vec<usize> = (0..self.board.len())
-                .filter(|&i| self.board[i].map_or(false, |c| c / 4 != best))
-                .collect();
-            if others.is_empty() {
-                break;
-            }
-            let i = others[self.random(others.len())];
-            if let Some(old) = self.board[i] {
-                self.board[i] = Some(self.pool[p]);
-                self.pool[p] = old;
+        for c in 0..self.stocks.len() {
+            for p in 0..self.stocks[c].len() {
+                if self.stocks[c][p] / 4 != best {
+                    continue;
+                }
+                let others: Vec<usize> = (0..self.board.len())
+                    .filter(|&i| self.board[i].map_or(false, |card| card / 4 != best))
+                    .collect();
+                if others.is_empty() {
+                    return;
+                }
+                let i = others[self.random(others.len())];
+                if let Some(old) = self.board[i] {
+                    self.board[i] = Some(self.stocks[c][p]);
+                    self.stocks[c][p] = old;
+                }
             }
         }
     }
@@ -277,7 +296,7 @@ impl Game {
     }
 
     fn advance_if_done(&mut self) {
-        if self.pool.is_empty() && self.board.iter().all(Option::is_none) {
+        if self.stock_len() == 0 && self.board.iter().all(Option::is_none) {
             self.history.push_back(std::mem::take(&mut self.sets));
             while self.history.len() > COOLDOWN {
                 self.history.pop_front();
@@ -285,6 +304,10 @@ impl Game {
             self.round += 1;
             self.start_round(None);
         }
+    }
+
+    pub fn stock_len(&self) -> usize {
+        self.stocks.iter().map(Vec::len).sum()
     }
 
     /// True when the two orthogonal neighbours belong together (`a` before `b`).
@@ -378,7 +401,13 @@ impl Game {
         let found = [4u8, 3, 2].iter().find_map(|&visible| {
             (0..TOTAL_SETS as u8).find(|&s| {
                 n[s as usize] == visible
-                    && self.pool.iter().filter(|&&c| c / 4 == u16::from(s)).count() >= (4 - visible) as usize
+                    && self
+                        .stocks
+                        .iter()
+                        .flatten()
+                        .filter(|&&c| c / 4 == u16::from(s))
+                        .count()
+                        >= (4 - visible) as usize
             })
         });
         let Some(set) = found else {
@@ -390,7 +419,9 @@ impl Game {
                 *card = None;
             }
         }
-        self.pool.retain(|&c| c / 4 != u16::from(set));
+        for stock in &mut self.stocks {
+            stock.retain(|&c| c / 4 != u16::from(set));
+        }
         self.help_left -= 1;
         self.score += 40;
         self.message = "Help: one set removed.".into();
@@ -429,7 +460,7 @@ mod tests {
             let len = g.board.len();
             let (a, b) = (g.random(len), g.random(len));
             g.move_group(a, b);
-            let cards = g.pool.len() + g.board.iter().flatten().count();
+            let cards = g.stock_len() + g.board.iter().flatten().count();
             assert_eq!(cards % 4, 0);
             assert!(g.board_counts().iter().any(|&v| v == 4));
         }
@@ -438,12 +469,42 @@ mod tests {
     #[test]
     fn every_picture_has_four_distinct_cards() {
         let g = Game::new(5, None);
-        let mut cards: Vec<u16> = g.pool.clone();
+        let mut cards: Vec<u16> = g.stocks.concat();
         cards.extend(g.board.iter().flatten());
         cards.sort_unstable();
         cards.dedup();
         assert_eq!(cards.len(), g.sets.len() * 4);
         assert_eq!((TOTAL_SETS as u16 - 1) * 4 + 3, 279);
+    }
+
+    #[test]
+    fn reserves_are_four_per_column_and_six_when_hard() {
+        for round in [1, 5, 51, 55, 101, 105] {
+            let mut g = Game::new(11, None);
+            g.round = round;
+            g.start_round(None);
+            // A picture finished by the deal itself drops reserves at once.
+            if g.score == 0 {
+                assert_eq!(g.stocks.len(), g.cols);
+                assert!(g.stocks.iter().all(|s| s.len() == reserve(round)));
+            }
+            assert_eq!(g.sets.len() * 4, g.rows * g.cols + g.cols * reserve(round));
+        }
+    }
+
+    #[test]
+    fn only_the_cleared_columns_take_from_their_reserve() {
+        let mut g = Game::new(1, None);
+        // Columns 0 and 1 hold a picture that is one swap from finished.
+        g.board = (0..16).map(|i| Some(100 + 4 * i as u16 + 1)).collect();
+        g.board[8] = Some(0);
+        g.board[9] = Some(1);
+        g.board[12] = Some(3);
+        g.board[13] = Some(2);
+        g.stocks = vec![vec![200, 205, 210, 215]; 4];
+        assert!(g.move_group(12, 13));
+        let left: Vec<usize> = g.stocks.iter().map(Vec::len).collect();
+        assert_eq!(left, [2, 2, 4, 4]);
     }
 
     #[test]
