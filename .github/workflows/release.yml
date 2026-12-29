@@ -1,12 +1,17 @@
 name: Build, tag and release rjigcard
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - README.md
+      - .gitignore
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without the v prefix"
-        required: true
-        default: "0.1.0"
+        description: "Release version without the v prefix (blank uses Cargo.toml)"
+        required: false
+        default: ""
         type: string
       prerelease:
         description: "Mark this release as a prerelease"
@@ -23,6 +28,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          VERSION="${INPUT_VERSION:-$CARGO_VERSION}"
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
       # Build inside a real 32-bit ARMv6 Alpine environment. This avoids
       # mixing a glibc cross-linker with an ARM musl Rust target.
       - name: Build on ARMv6 Alpine
@@ -33,33 +50,32 @@ jobs:
           githubToken: ${{ github.token }}
           install: |
             apk update
-            apk add --no-cache build-base rust cargo x11-dev binutils
+            apk add --no-cache build-base rust cargo x11-dev binutils file
           run: |
             set -eu
+            VERSION="${{ steps.meta.outputs.version }}"
             test "$(uname -m)" = "armv6l"
             cargo build --release
             file target/release/rjigcard
             install -D -m 755 target/release/rjigcard dist/usr/bin/rjigcard
-            tar -czf rjigcard-v${{ inputs.version }}-armv6.tar.gz -C dist .
-            sha256sum rjigcard-v${{ inputs.version }}-armv6.tar.gz > SHA256SUMS
+            tar -czf "rjigcard-v${VERSION}-armv6.tar.gz" -C dist .
+            sha256sum "rjigcard-v${VERSION}-armv6.tar.gz" > SHA256SUMS
 
-      - name: Validate release version and tag availability
+      - name: Validate tag availability
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -eu
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
-          TAG="v$VERSION"
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists; refusing to overwrite it." >&2
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Tag ${RELEASE_TAG} already exists; refusing to overwrite it." >&2
             exit 1
           fi
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Create and push tag after successful build
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
             -f ref="refs/tags/${RELEASE_TAG}" \
@@ -68,9 +84,20 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          DISPATCH_PRERELEASE: ${{ inputs.prerelease }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          gh release create "${RELEASE_TAG}" \
-            "rjigcard-${RELEASE_TAG}-armv6.tar.gz" SHA256SUMS \
+          set -eu
+          ASSET="rjigcard-${RELEASE_TAG}-armv6.tar.gz"
+          gh release create "${RELEASE_TAG}" "${ASSET}" SHA256SUMS \
             --title "rjigcard ${RELEASE_TAG}" \
             --notes "ARMv6 build for Alpine Linux with X11. Install the archive contents to the matching filesystem paths. Run from an X11 session with DISPLAY set. Physical Raspberry Pi 1 validation is still required."
-          ${{ inputs.prerelease && 'gh release edit "$RELEASE_TAG" --prerelease' || 'true' }}
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${DISPATCH_PRERELEASE}" = "true" ]; then
+              gh release edit "${RELEASE_TAG}" --prerelease
+            fi
+          elif printf '%s' "${RELEASE_VERSION}" | grep -q '-'; then
+            gh release edit "${RELEASE_TAG}" --prerelease
+          fi
