@@ -3,12 +3,10 @@
 
 use std::collections::VecDeque;
 
-pub const TOTAL_SETS: usize = 60;
-/// Number of source photos; see `tools/photos.py`.
-pub const PHOTOS: usize = 14;
+pub const TOTAL_SETS: usize = 70;
 /// A set used in one round is excluded from the next `COOLDOWN` rounds.
 pub const COOLDOWN: usize = 3;
-/// 4 rounds x 15 sets = 60, so the cooldown can always be honoured.
+/// 4 rounds x 17 sets = 68 of 70, so the cooldown can always be honoured.
 pub const MAX_PER_ROUND: usize = TOTAL_SETS / (COOLDOWN + 1);
 
 pub struct Game {
@@ -16,8 +14,8 @@ pub struct Game {
     pub score: u32,
     pub rows: usize,
     pub cols: usize,
-    pub board: Vec<Option<u8>>,
-    pub pool: Vec<u8>,
+    pub board: Vec<Option<u16>>,
+    pub pool: Vec<u16>,
     pub sets: Vec<u8>,
     pub history: VecDeque<Vec<u8>>,
     pub help_left: u8,
@@ -132,7 +130,7 @@ impl Game {
         (self.seed % n as u64) as usize
     }
 
-    fn shuffle(&mut self, v: &mut [u8]) {
+    fn shuffle<T>(&mut self, v: &mut [T]) {
         for i in (1..v.len()).rev() {
             let j = self.random(i + 1);
             v.swap(i, j);
@@ -144,9 +142,6 @@ impl Game {
             .filter(|s| !self.history.iter().any(|h| h.contains(s)))
             .collect();
         self.shuffle(&mut free);
-        // Sets PHOTOS apart share a photo, so take each photo once before repeating one.
-        let mut seen = [false; PHOTOS];
-        free.sort_by_cached_key(|&s| std::mem::replace(&mut seen[s as usize % PHOTOS], true));
         free.truncate(count);
         free
     }
@@ -162,10 +157,10 @@ impl Game {
             Some(s) => s,
             None => self.pick_sets(count),
         };
-        let mut pool: Vec<u8> = self
+        let mut pool: Vec<u16> = self
             .sets
             .iter()
-            .flat_map(|s| (0..4).map(move |q| s * 4 + q))
+            .flat_map(|s| (0..4).map(move |q| u16::from(*s) * 4 + q))
             .collect();
         self.shuffle(&mut pool);
         self.pool = pool;
@@ -225,7 +220,7 @@ impl Game {
     fn board_counts(&self) -> [u8; TOTAL_SETS] {
         let mut n = [0u8; TOTAL_SETS];
         for card in self.board.iter().flatten() {
-            n[(*card / 4) as usize] += 1;
+            n[usize::from(*card / 4)] += 1;
         }
         n
     }
@@ -240,7 +235,7 @@ impl Game {
         if n[best] == 0 {
             return;
         }
-        let best = best as u8;
+        let best = best as u16;
         for p in 0..self.pool.len() {
             if self.pool[p] / 4 != best {
                 continue;
@@ -383,7 +378,7 @@ impl Game {
         let found = [4u8, 3, 2].iter().find_map(|&visible| {
             (0..TOTAL_SETS as u8).find(|&s| {
                 n[s as usize] == visible
-                    && self.pool.iter().filter(|&&c| c / 4 == s).count() >= (4 - visible) as usize
+                    && self.pool.iter().filter(|&&c| c / 4 == u16::from(s)).count() >= (4 - visible) as usize
             })
         });
         let Some(set) = found else {
@@ -391,11 +386,11 @@ impl Game {
             return;
         };
         for card in self.board.iter_mut() {
-            if card.map_or(false, |c| c / 4 == set) {
+            if card.map_or(false, |c| c / 4 == u16::from(set)) {
                 *card = None;
             }
         }
-        self.pool.retain(|&c| c / 4 != set);
+        self.pool.retain(|&c| c / 4 != u16::from(set));
         self.help_left -= 1;
         self.score += 40;
         self.message = "Help: one set removed.".into();
@@ -441,14 +436,14 @@ mod tests {
     }
 
     #[test]
-    fn a_small_round_never_repeats_a_photo() {
-        for seed in 1..200 {
-            let g = Game::new(seed, None);
-            let mut photos: Vec<usize> = g.sets.iter().map(|&s| s as usize % PHOTOS).collect();
-            photos.sort_unstable();
-            photos.dedup();
-            assert_eq!(photos.len(), g.sets.len());
-        }
+    fn every_picture_has_four_distinct_cards() {
+        let g = Game::new(5, None);
+        let mut cards: Vec<u16> = g.pool.clone();
+        cards.extend(g.board.iter().flatten());
+        cards.sort_unstable();
+        cards.dedup();
+        assert_eq!(cards.len(), g.sets.len() * 4);
+        assert_eq!((TOTAL_SETS as u16 - 1) * 4 + 3, 279);
     }
 
     #[test]

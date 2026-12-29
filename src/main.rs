@@ -95,7 +95,7 @@ impl View {
 
     fn tile_at(&mut self, g: &Game, i: usize, dx: i32, dy: i32) {
         let Some(card) = g.board[i] else { return };
-        let Some(&pm) = self.pictures.get(&(card / 4)) else {
+        let Some(&pm) = self.pictures.get(&((card / 4) as u8)) else {
             return;
         };
         let (tw, th) = (self.tw, self.th);
