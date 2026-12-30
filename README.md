@@ -13,7 +13,7 @@ sudo apk add rjigcard
 Or unpack the archive from [Releases](https://github.com/dev-sutriadi/oldraspi-jigcard/releases):
 
 ```sh
-sudo tar -C / -xzf rjigcard-v0.6.0-armv6.tar.gz
+sudo tar -C / -xzf rjigcard-v0.7.0-armv6.tar.gz
 ```
 
 ## Build and run
@@ -38,7 +38,8 @@ A card that comes from a reserve
 arrives face down and then turns over. Clear the board and the reserves to finish the round. The window can be resized or maximized; the
 cards scale with it. Press **Q** to quit.
 
-There are 90 pictures: landscapes, animals, sea life, flowers, rooms of a house and food. A picture used in a round rests for
+There are 110 pictures: landscapes, animals, sea life, flowers, rooms of a house, food, and places
+around town. A picture used in a round rests for
 the next 3 rounds. Cards are portrait (5:7).
 
 ## Changing the pictures

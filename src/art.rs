@@ -1,4 +1,4 @@
-//! 90 card pictures (cut from sheets by `tools/photos.py`), scaled into
+//! 110 card pictures (cut from sheets by `tools/photos.py`), scaled into
 //! an off-screen sprite and uploaded once per round.
 
 use std::collections::HashMap;
@@ -148,13 +148,14 @@ macro_rules! photos {
         [$(include_bytes!(concat!("../assets/photos/", $n, ".bin")) as &[u8]),*]
     };
 }
-const PHOTOS: [&[u8]; 90] = photos![
+const PHOTOS: [&[u8]; 110] = photos![
     "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15",
     "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
     "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47",
     "48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63",
     "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79",
-    "80", "81", "82", "83", "84", "85", "86", "87", "88", "89"
+    "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95",
+    "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107", "108", "109"
 ];
 
 /// Scale a photo into the sprite, averaging the source pixels under each target pixel.
@@ -200,7 +201,7 @@ pub fn draw_back(p: &mut Painter, t: Drawable, w: i32, h: i32) {
     unsafe { upload(p, t, &s, 0, 0) }
 }
 
-/// Render picture `set` (0..90) into the `w` x `h` drawable `t` (5:7).
+/// Render picture `set` (0..110) into the `w` x `h` drawable `t` (5:7).
 pub fn draw(p: &mut Painter, t: Drawable, w: i32, h: i32, set: u8) {
     let mut s = Sprite {
         w,
