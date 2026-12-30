@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-pub const TOTAL_SETS: usize = 90;
+pub const TOTAL_SETS: usize = 110;
 /// A set used in one round is excluded from the next `COOLDOWN` rounds.
 pub const COOLDOWN: usize = 3;
 /// The biggest deal (hard, 6 columns x 7 rows). The cooldown can always be honoured.
@@ -504,7 +504,7 @@ mod tests {
         cards.sort_unstable();
         cards.dedup();
         assert_eq!(cards.len(), g.sets.len() * 4);
-        assert_eq!((TOTAL_SETS as u16 - 1) * 4 + 3, 359);
+        assert_eq!((TOTAL_SETS as u16 - 1) * 4 + 3, 439);
     }
 
     #[test]
